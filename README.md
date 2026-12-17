@@ -24,16 +24,29 @@ Deterministic 4-tier context compilation. Sub-2ms latency. Zero cloud dependenci
 
 <br/>
 
+[Quick Start](#-quick-start) •
 [Overview](#-overview) •
 [Architecture](#-architecture) •
 [Interactive REPL & CLI](#-developer-cli--interactive-repl) •
 [FastMCP Tools](#-fastmcp-tools-reference) •
-[Quickstart](#-quickstart) •
+[Full Setup](#-full-setup) •
 [Verification](#-verification--tests)
 
 ---
 
 </div>
+
+## ⚡ Quick Start
+
+```bash
+uv tool install git+https://github.com/adityadebnath009/Project-M.git   # Install CLI & MCP server
+project-m board                                                        # Compile & render state card
+# → ◆ PROJECT-M v0.1.2 • Living State Card ● TIER 1 ACTIVE [49/450 tokens]
+```
+
+Run `project-m setup all` to auto-link **Claude Desktop**, **Antigravity**, and **Codex**, or `project-m` to open the interactive REPL. See [Full Setup](#-full-setup) for zero-install (`uvx`) and manual options.
+
+---
 
 ## 📌 Overview
 
@@ -164,7 +177,7 @@ Project-M exposes 8 standard tools over Model Context Protocol:
 
 ---
 
-## 🚀 Quickstart
+## 🛠️ Full Setup
 
 ### Prerequisites
 * **macOS / Linux / Windows**
