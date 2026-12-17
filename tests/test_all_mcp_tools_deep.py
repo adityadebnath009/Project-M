@@ -11,7 +11,8 @@ from project_m.storage.db import init_db, insert_turn, get_board, get_decisions,
 
 
 @pytest.fixture
-def test_db(tmp_path: Path) -> Path:
+def test_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     db = tmp_path / "deep_mcp.db"
     init_db(db)
     return db
@@ -152,8 +153,8 @@ async def test_tool_update_task_baton_handoff(test_db: Path):
     server = create_server(db_path=test_db)
     # Agent A starts
     await server.call_tool("update_task", {"task_id": "task-1", "title": "Schema Migration", "status": "in_progress", "assigned_to": "codex"})
-    # Agent A hands off to Agent B
-    res = await server.call_tool("update_task", {"task_id": "task-1", "status": "in_progress", "assigned_to": "antigravity", "notes": "Handoff to Antigravity for tests"})
+    # Agent A hands off to Agent B (intentional CAS handoff from v1 -> v2)
+    res = await server.call_tool("update_task", {"task_id": "task-1", "status": "in_progress", "assigned_to": "antigravity", "expected_version": 1, "notes": "Handoff to Antigravity for tests"})
     assert res.is_error is False
     assert "@antigravity" in res.content[0].text
     tasks = get_tasks(db_path=test_db)

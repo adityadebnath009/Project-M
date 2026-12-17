@@ -11,8 +11,9 @@ from project_m.storage.db import get_board, get_decisions, get_tasks, insert_tur
 
 
 @pytest.fixture
-def test_db(tmp_path: Path) -> Path:
+def test_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Fixture providing an isolated SQLite database path for the MCP server."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     return tmp_path / "test_mcp.db"
 
 
@@ -29,12 +30,13 @@ async def test_server_tool_registration(test_db: Path):
         "record_decision",
         "publish_context",
         "update_task",
+        "get_task_history",
         "get_recent_context",
         "get_turn",
         "search_historical_context",
     }
     assert expected_tools.issubset(tool_names)
-    assert len(tools) == 8
+    assert len(tools) == 9
 
 
 @pytest.mark.asyncio
@@ -95,13 +97,14 @@ async def test_update_task_tool_lifecycle(test_db: Path):
     assert "in_progress" in r1.content[0].text
     assert "@codex" in r1.content[0].text
 
-    # 2. Hand off task to Antigravity
+    # 2. Hand off task to Antigravity (intentional CAS handoff from v1 -> v2)
     r2 = await server.call_tool(
         "update_task",
         {
             "task_id": "task-01",
             "status": "in_progress",
             "assigned_to": "antigravity",
+            "expected_version": 1,
             "notes": "Running unit tests",
         },
     )
@@ -114,6 +117,7 @@ async def test_update_task_tool_lifecycle(test_db: Path):
         {
             "task_id": "task-01",
             "status": "completed",
+            "expected_version": 2,
             "notes": "All tests passed in 0.25s",
         },
     )
@@ -239,3 +243,96 @@ async def test_search_historical_context_tool(test_db: Path):
     no_match = await server.call_tool("search_historical_context", {"query": "nonexistentterm"})
     assert no_match.is_error is False
     assert "No historical turns matched" in no_match.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_update_task_conflict_rejects_silent_steal(test_db: Path):
+    """Verifies that another agent cannot silently overwrite an active baton."""
+    server = create_server(db_path=test_db)
+
+    await server.call_tool(
+        "update_task",
+        {
+            "task_id": "task-lock",
+            "title": "Database Migration",
+            "status": "in_progress",
+            "assigned_to": "claude",
+            "notes": "Writing schema",
+        },
+    )
+
+    conflict = await server.call_tool(
+        "update_task",
+        {
+            "task_id": "task-lock",
+            "status": "in_progress",
+            "assigned_to": "codex",
+            "notes": "Trying to take over without reading version",
+        },
+    )
+    assert conflict.is_error is False
+    text = conflict.content[0].text
+    assert text.startswith("CONFLICT:")
+    assert "@claude" in text
+    assert "v1" in text
+
+    tasks = get_tasks(db_path=test_db)
+    assert tasks[0]["assigned_to"] == "claude"
+    assert tasks[0]["version"] == 1
+
+
+@pytest.mark.asyncio
+async def test_sequential_handoff_and_task_history_tool(test_db: Path):
+    """Verifies sequential multi-agent handoffs preserve every event in task_events."""
+    server = create_server(db_path=test_db)
+
+    await server.call_tool(
+        "update_task",
+        {
+            "task_id": "task-seq",
+            "title": "Implement Auth",
+            "status": "pending",
+            "notes": "Backlog ready",
+        },
+    )
+    await server.call_tool(
+        "update_task",
+        {
+            "task_id": "task-seq",
+            "status": "in_progress",
+            "assigned_to": "claude",
+            "expected_version": 1,
+            "notes": "Designed token schema",
+        },
+    )
+    await server.call_tool(
+        "update_task",
+        {
+            "task_id": "task-seq",
+            "status": "in_progress",
+            "assigned_to": "antigravity",
+            "expected_version": 2,
+            "updated_by": "claude",
+            "notes": "Handoff: write pytest suite",
+        },
+    )
+    await server.call_tool(
+        "update_task",
+        {
+            "task_id": "task-seq",
+            "status": "completed",
+            "assigned_to": "antigravity",
+            "expected_version": 3,
+            "notes": "12/12 tests passed",
+        },
+    )
+
+    hist_res = await server.call_tool("get_task_history", {"task_id": "task-seq"})
+    assert hist_res.is_error is False
+    events = hist_res.structured_content["result"]
+    assert len(events) == 4
+    assert [e["version"] for e in events] == [1, 2, 3, 4]
+    assert [e["event_type"] for e in events] == ["created", "claimed", "handed_off", "completed"]
+    assert events[1]["notes"] == "Designed token schema"
+    assert events[2]["notes"] == "Handoff: write pytest suite"
+    assert events[3]["notes"] == "12/12 tests passed"

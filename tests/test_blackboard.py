@@ -104,8 +104,8 @@ def test_compile_briefing_card_tasks_lifecycle_and_baton(test_db: Path):
 
     card = compile_briefing_card(db_path=test_db)
     assert "### 📋 Active Tasks" in card
-    assert "- **[IN PROGRESS]** `task-2`: Build blackboard (Owner: @antigravity) — *Writing tests*" in card
-    assert "- **[PENDING]** `task-3`: FastMCP server (Assigned: @codex)" in card
+    assert "- **[IN PROGRESS]** `task-2` [v1]: Build blackboard (Owner: @antigravity) — *Writing tests*" in card
+    assert "- **[PENDING]** `task-3` [v1]: FastMCP server (Assigned: @codex)" in card
     assert "- *Completed (1 tasks)*" in card
 
 

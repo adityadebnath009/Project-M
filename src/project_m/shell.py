@@ -162,22 +162,29 @@ def _handle_tasks_list() -> None:
 
     table = Table(title="Task Graph & Handoff Batons", box=box.SIMPLE_HEAD, border_style="dim", expand=True)
     table.add_column("Status", width=14)
-    table.add_column("ID", style="bold cyan", width=12)
+    table.add_column("ID", style="bold cyan", width=16)
+    table.add_column("Ver", style="dim", width=5)
+
+
     table.add_column("Title", style="white")
     table.add_column("Owner", style="bold #F59E0B", width=16)
     table.add_column("Notes", style="dim")
 
+    
     for t in in_progress:
+        ver = f"v{t.get('version', 1)}"
         owner = f"@{t['assigned_to']}" if t.get("assigned_to") else "UNASSIGNED"
-        table.add_row("[bold yellow]IN PROGRESS[/bold yellow]", t["id"], t["title"], owner, t.get("notes", ""))
+        table.add_row("[bold yellow]IN PROGRESS[/bold yellow]", t["id"], ver, t["title"], owner, t.get("notes", ""))
 
     for t in pending:
+        ver = f"v{t.get('version', 1)}"
         owner = f"@{t['assigned_to']}" if t.get("assigned_to") else "[dim]none[/dim]"
-        table.add_row("[dim]PENDING[/dim]", t["id"], t["title"], owner, t.get("notes", ""))
+        table.add_row("[dim]PENDING[/dim]", t["id"], ver, t["title"], owner, t.get("notes", ""))
 
     for t in completed:
+        ver = f"v{t.get('version', 1)}"
         owner = f"@{t['assigned_to']}" if t.get("assigned_to") else "[dim]none[/dim]"
-        table.add_row("[bold green]COMPLETED[/bold green]", t["id"], t["title"], owner, t.get("notes", ""))
+        table.add_row("[bold green]COMPLETED[/bold green]", t["id"],  ver, t["title"], owner, t.get("notes", ""))
 
     console.print(table)
 

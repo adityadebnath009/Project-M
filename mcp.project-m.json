@@ -39,6 +39,10 @@
       "state": "inherit"
     },
     {
+      "name": "get_task_history",
+      "state": "inherit"
+    },
+    {
       "name": "get_project_summary",
       "state": "inherit"
     },

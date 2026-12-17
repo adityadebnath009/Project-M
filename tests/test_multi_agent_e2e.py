@@ -44,8 +44,9 @@ from project_m.storage.db import (
 
 
 @pytest.fixture
-def e2e_db(tmp_path: Path) -> Path:
+def e2e_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Isolated SQLite database for multi-agent E2E testing."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     db_file = tmp_path / "e2e_blackboard.db"
     init_db(db_file)
     return db_file
@@ -102,11 +103,12 @@ async def test_three_agent_baton_relay(e2e_db: Path):
         db_path=e2e_db,
     )
 
-    # Step 3: Codex (Terminal Benchmark Agent) runs benchmark and completes task
+    # Step 3: Codex (Terminal Benchmark Agent) runs benchmark and completes task (v2 -> v3)
     await server.call_tool("update_task", {
         "task_id": "TASK-BUFFER",
         "status": "completed",
         "assigned_to": "codex",
+        "expected_version": 2,
         "notes": "Verified throughput: 2.4M ops/sec on Apple Silicon M-series. Verification: PASS.",
     })
 

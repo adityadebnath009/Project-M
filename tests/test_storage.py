@@ -1,6 +1,8 @@
 """Automated tests for Project-M SQLite WAL storage layer."""
 
+from concurrent.futures import ThreadPoolExecutor
 import sqlite3
+import threading
 from pathlib import Path
 import pytest
 
@@ -11,9 +13,11 @@ from project_m.storage.db import (
     get_connection,
     get_decisions,
     get_recent_turns,
+    get_task_history,
     get_tasks,
     init_db,
     insert_turn,
+    mutate_task_cas,
     resolve_db_path,
     set_board_value,
     update_task_status,
@@ -336,3 +340,100 @@ def test_concurrent_readers_in_wal_mode(test_db: Path):
 
     conn1.close()
     conn2.close()
+
+
+def test_mutate_task_cas_concurrent_race(test_db: Path):
+    """26. Concurrent claims at v1 allow exactly one winner and reject the loser."""
+    add_task("seat-12A", "Claim Seat", status="pending", db_path=test_db)
+    barrier = threading.Barrier(2)
+
+    def attempt_claim(agent: str):
+        barrier.wait()
+        return mutate_task_cas(
+            task_id="seat-12A",
+            status="in_progress",
+            assigned_to=agent,
+            notes=f"Claimed by {agent}",
+            expected_version=1,
+            db_path=test_db,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_claude = pool.submit(attempt_claim, "claude")
+        f_codex = pool.submit(attempt_claim, "codex")
+        results = [f_claude.result(), f_codex.result()]
+
+    winners = [r for r in results if r["ok"] is True]
+    losers = [r for r in results if r["conflict"] is True]
+    assert len(winners) == 1
+    assert len(losers) == 1
+    assert winners[0]["task"]["version"] == 2
+    assert losers[0]["task"]["assigned_to"] == winners[0]["task"]["assigned_to"]
+
+    history = get_task_history("seat-12A", db_path=test_db)
+    assert len(history) == 2
+    assert history[1]["assigned_to"] == winners[0]["task"]["assigned_to"]
+
+
+def test_mutate_task_cas_preserves_partial_fields(test_db: Path):
+    """27. Updating status with CAS preserves existing title, owner, and notes."""
+    mutate_task_cas(
+        task_id="t-partial",
+        title="Original Title",
+        status="in_progress",
+        assigned_to="claude",
+        notes="Important progress note",
+        db_path=test_db,
+    )
+    res = mutate_task_cas(
+        task_id="t-partial",
+        status="completed",
+        expected_version=1,
+        db_path=test_db,
+    )
+    assert res["ok"] is True
+    assert res["task"]["version"] == 2
+    assert res["task"]["title"] == "Original Title"
+    assert res["task"]["assigned_to"] == "claude"
+    assert res["task"]["notes"] == "Important progress note"
+
+
+def test_legacy_db_migration_adds_version_and_events(tmp_path: Path):
+    """28. Existing databases without version/updated_by/task_events migrate safely."""
+    legacy_db = tmp_path / "legacy_state.db"
+    conn = sqlite3.connect(str(legacy_db))
+    with conn:
+        conn.execute(
+            """
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                assigned_to TEXT DEFAULT NULL,
+                notes TEXT DEFAULT '',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO tasks (id, title, status, notes) VALUES ('legacy-1', 'Old Task', 'pending', 'From v0.1.2');"
+        )
+    conn.close()
+
+    init_db(legacy_db)
+
+    tasks = get_tasks(db_path=legacy_db)
+    assert len(tasks) == 1
+    assert tasks[0]["version"] == 1
+    assert tasks[0]["updated_by"] is None
+
+    res = mutate_task_cas(
+        task_id="legacy-1",
+        status="in_progress",
+        assigned_to="antigravity",
+        expected_version=1,
+        db_path=legacy_db,
+    )
+    assert res["ok"] is True
+    assert res["task"]["version"] == 2
+    assert len(get_task_history("legacy-1", db_path=legacy_db)) == 1

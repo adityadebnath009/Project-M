@@ -3,20 +3,20 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from project_m.blackboard import (
-    sync_and_compile,
-    get_project_summary as fetch_project_summary
-    )
+from project_m.blackboard import get_project_summary as fetch_project_summary
+from project_m.blackboard import sync_and_compile
 from project_m.storage.db import (
     add_decision,
     add_task,
     get_recent_turns,
     get_tasks,
+    mutate_task_cas,
+    search_transcripts,
     set_board_value,
-    search_transcripts
 )
 from project_m.storage.db import (
     get_turn as db_get_turn,
+    get_task_history as db_get_task_history
 )
 
 
@@ -134,6 +134,8 @@ def create_server(db_path: Path | None = None,
         title: str | None = None,
         assigned_to: str | None = None,
         notes: str | None = None,
+        expected_version: int | None = None,
+        updated_by: str | None = None
     ) -> str:
         """
         Updates the status, owner, or validation notes of a task in the Tier 3 Task Graph.
@@ -159,34 +161,53 @@ def create_server(db_path: Path | None = None,
             str: Confirmation message reflecting the updated task state.
         """
         # Check if the task already exists to preserve existing fields
-        existing_tasks = [t for t in get_tasks(db_path=db_path) if t["id"] == task_id]
-        if existing_tasks:
-            existing = existing_tasks[0]
-            new_title = title if title is not None else existing["title"]
-            new_owner = assigned_to if assigned_to is not None else existing.get("assigned_to")
-            new_notes = notes if notes is not None else existing.get("notes", "")
-            add_task(
-                task_id=task_id,
-                title=new_title,
-                status=status,
-                assigned_to=new_owner,
-                notes=new_notes,
-                db_path=db_path,
-            )
-        else:
-            add_task(
-                task_id=task_id,
-                title=title or task_id,
-                status=status,
-                assigned_to=assigned_to,
-                notes=notes or "",
-                db_path=db_path,
-            )
+        result = mutate_task_cas(
+            task_id=task_id,
+            status=status,
+            title=title,
+            assigned_to=assigned_to,
+            notes=notes,
+            expected_version=expected_version,
+            updated_by=updated_by,
+            db_path=db_path,
+        )
 
-        owner_info = f", Owner: @{assigned_to}" if assigned_to else ""
-        return f"Successfully updated task [{task_id}] (Status: {status}{owner_info})."
+        if result["conflict"]:
+            current = result.get("task")
+            if current:
+                curr_owner = f"@{current['assigned_to']}" if current.get("assigned_to") else "UNASSIGNED"
+                curr_notes = current.get("notes") or "None"
+                return (
+                    f"CONFLICT: Task [{task_id}] was NOT updated ({result['reason']})\n"
+                    f"Current State -> Status: {current['status']} | Owner: {curr_owner} | "
+                    f"Version: v{current['version']} | Notes: {curr_notes}\n"
+                    f"Action Required: Do NOT perform this task. Call get_project_board() to pick "
+                    f"another pending task, or pass expected_version={current['version']} only for an intentional handoff."
+                )
+            return f"CONFLICT: Task [{task_id}] was NOT updated ({result['reason']})"
 
+        task = result["task"]
+        owner_info = f", Owner: @{task['assigned_to']}" if task.get("assigned_to") else ""
+        return (
+            f"Successfully updated task [{task_id}] "
+            f"(Status: {task['status']}{owner_info}, Version: v{task['version']})."
+        )
 
+    @app.tool()
+    def get_task_history(
+        task_id: str,
+        limit: int = 20,
+    ) -> list[dict[str, Any]] | str:
+        """
+        Retrieves the chronological event trail for a task (claims, note updates, handoffs, completions).
+        Call this before taking over a task sequentially so no prior agent context is missed.
+        """
+        events = db_get_task_history(task_id=task_id, limit=limit, db_path=db_path)
+        if not events:
+            return f"No event history found for task '{task_id}'."
+        return events
+
+    
     @app.tool()
     def get_recent_context(
         limit: int = 10,

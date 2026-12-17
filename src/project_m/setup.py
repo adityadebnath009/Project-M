@@ -27,9 +27,10 @@ Use this skill to maintain continuous state, task ownership, and architectural i
 
 ## Standard Tool Workflow
 1. get_project_board(target_tokens=450): Orient on active goals, stack, and recent ADRs.
-2. update_task(task_id, status, assigned_to, notes): Claim ('in_progress') or complete ('completed') tasks.
-3. record_decision(id, title, rationale, decided_by, status): Record immutable architectural decisions (ADRs).
-4. publish_context(key, value, updated_by): Broadcast milestone changes (current_goal, active_stack).
+2. update_task(task_id, status, assigned_to, notes, expected_version): Claim ('in_progress'), hand off, or complete ('completed') tasks safely with CAS. Stop if CONFLICT is returned.
+3. get_task_history(task_id): Inspect full sequential claim/handoff notes before taking over a task.
+4. record_decision(id, title, rationale, decided_by, status): Record immutable architectural decisions (ADRs).
+5. publish_context(key, value, updated_by): Broadcast milestone changes (current_goal, active_stack).
 """
 
 

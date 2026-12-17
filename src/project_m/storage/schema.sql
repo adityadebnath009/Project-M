@@ -18,7 +18,22 @@ CREATE TABLE IF NOT EXISTS tasks (
     status TEXT NOT NULL DEFAULT 'pending',  -- 'pending', 'in_progress', 'completed'
     assigned_to TEXT DEFAULT NULL,          -- client or agent name
     notes TEXT DEFAULT '',
+    version INTEGER NOT NULL DEFAULT 1,
+    updated_by TEXT DEFAULT NULL,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS task_events(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    assigned_to TEXT DEFAULT NULL,
+    actor TEXT DEFAULT NULL,
+    notes TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(task_id) REFERENCES tasks(id)
 );
 CREATE TABLE IF NOT EXISTS conversation_turns (
     id TEXT PRIMARY KEY,                    -- e.g. 'antigravity:conv_id:step' or 'codex:item_id'
@@ -36,7 +51,7 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
 CREATE INDEX IF NOT EXISTS idx_turns_source ON conversation_turns(source);
 CREATE INDEX IF NOT EXISTS idx_turns_created ON conversation_turns(created_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
-
+CREATE INDEX IF NOT EXISTS idx_task_events_task_id ON task_events(task_id, version);
 
 
 -- Full-Text Search (FTS5) over historical conversation turns

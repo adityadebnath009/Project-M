@@ -1,7 +1,10 @@
 import re
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
+
+_INITIALIZED_DBS: dict[Path, int] = {}
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 
@@ -37,8 +40,7 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
 
     with conn:
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute("PRAGMA busy_timeout = 10000;")
         conn.execute("PRAGMA synchronous = NORMAL;")
 
     return conn
@@ -46,10 +48,36 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
 
 def init_db(db_path: Path | None = None) -> None:
     """Idempotently initializes database tables from schema.sql."""
-    conn = get_connection(db_path)
-    with conn, open(SCHEMA_PATH, "r", encoding="utf-8") as f:
-        conn.executescript(f.read())
-    conn.close()
+    target = (db_path or resolve_db_path()).resolve()
+    if target.exists() and _INITIALIZED_DBS.get(target) == target.stat().st_ino:
+        return
+    
+    conn = get_connection(target)
+    try:
+        with conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
+        
+        with open(SCHEMA_PATH, "r", encoding="utf-8") as f:
+            conn.executescript(f.read())
+
+        # Migrate legacy databases that lack versioning/provenance columns on tasks
+        with conn:
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(tasks);").fetchall()
+            }
+            if "version" not in cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 1;"
+                )
+            if "updated_by" not in cols:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN updated_by TEXT DEFAULT NULL;"
+                )
+        if target.exists():
+            _INITIALIZED_DBS[target] = target.stat().st_ino
+    finally:
+        conn.close()
 
 
 # --- Project Board Operations ---
@@ -149,19 +177,55 @@ def add_task(
     """Adds or updates a task on the living project board."""
     init_db(db_path)
     conn = get_connection(db_path)
-    query = """
-    INSERT INTO tasks (id, title, status, assigned_to, notes, updated_at)
-    VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-    ON CONFLICT(id) DO UPDATE SET
-        title = excluded.title,
-        status = excluded.status,
-        assigned_to = excluded.assigned_to,
-        notes = excluded.notes,
-        updated_at = CURRENT_TIMESTAMP;
-    """
-    with conn:
-        conn.execute(query, (task_id, title, status, assigned_to, notes))
-    conn.close()
+
+    try: 
+        conn.execute("BEGIN IMMEDIATE;")
+        existing = conn.execute(
+            "SELECT version, assigned_to FROM tasks WHERE id = ?;", (task_id,)
+        ).fetchone()
+
+
+
+        query = """
+        INSERT INTO tasks (id, title, status, assigned_to, notes, version, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            status = excluded.status,
+            assigned_to = excluded.assigned_to,
+            notes = excluded.notes,
+            updated_by = excluded.updated_by,
+            version = tasks.version + 1,
+            updated_at = CURRENT_TIMESTAMP;
+        """
+
+        conn.execute(query, (task_id, title, status, assigned_to, notes, assigned_to))
+        row = conn.execute(
+            "SELECT version FROM tasks WHERE id=?;", (task_id,)
+        ).fetchone()
+
+        new_ver = row["version"] if row else 1
+
+        if existing is None:
+            event_type = "claimed" if status == "in_progress" and assigned_to else "created"
+        elif status == "completed":
+            event_type = "completed"
+        elif existing["assigned_to"] and assigned_to and assigned_to != existing["assigned_to"]:
+            event_type = "handed_off"
+        else:
+            event_type = "updated"
+
+        _record_task_event(
+            conn, task_id, new_ver, event_type, status, assigned_to, assigned_to, notes
+        )
+        conn.commit()
+
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def update_task_status(
@@ -176,18 +240,49 @@ def update_task_status(
     """
     init_db(db_path)
     conn = get_connection(db_path)
-    if notes is not None:
-        query = "UPDATE tasks SET status = ?, notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;"
-        params = (status, notes, task_id)
-    else:
-        query = "UPDATE tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;"
-        params = (status, task_id)
+    try:
+        conn.execute("BEGIN IMMEDIATE;")
+        if notes is not None:
+            query = """
+            UPDATE tasks
+            SET status = ?, notes = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?;
+            """
+            params = (status, notes, task_id)
+        else:
+            query = """
+            UPDATE tasks
+            SET status = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?;
+            """
+            params = (status, task_id)
 
-    with conn:
         cursor = conn.execute(query, params)
         updated = cursor.rowcount > 0
-    conn.close()
-    return updated
+        if updated:
+            row = conn.execute(
+                "SELECT version, assigned_to, notes FROM tasks WHERE id = ?;",
+                (task_id,),
+            ).fetchone()
+            event_type = "completed" if status == "completed" else "updated"
+            _record_task_event(
+                conn,
+                task_id,
+                row["version"],
+                event_type,
+                status,
+                row["assigned_to"],
+                row["assigned_to"],
+                row["notes"] or "",
+            )
+        conn.commit()
+        return updated
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def get_tasks(
@@ -205,7 +300,231 @@ def get_tasks(
     conn.close()
     return [dict(r) for r in rows]
 
+def _record_task_event(
+        conn: sqlite3.Connection,
+        task_id:str,
+        version:int,
+        event_type:str,
+        status:str,
+        assigned_to:str | None,
+        actor: str | None,
+        notes: str,
+) -> None:
+    """Appends an immutable task lifecycle event inside an active transaction."""
 
+    conn.execute(
+        """
+    INSERT INTO task_events(task_id, version, event_type, status, assigned_to, actor, notes)
+    values (?,?,?,?,?,?,?);
+
+     """,
+    (task_id, version, event_type, status, assigned_to, actor, notes),
+    )
+
+def mutate_task_cas(
+    task_id: str,
+    status: str,
+    title: str | None = None,
+    assigned_to: str | None = None,
+    notes: str | None = None,
+    expected_version: int | None = None,
+    updated_by: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """
+    Atomically creates or updates a task using BEGIN IMMEDIATE and optimistic CAS.
+    Returns {"ok": bool, "conflict": bool, "event_type": str | None, "reason": str, "task": dict | None}.
+    """
+    init_db(db_path)
+
+    for attempt in range(3):
+        conn = get_connection(db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            current = conn.execute(
+                "SELECT * FROM tasks WHERE id = ?;", (task_id,)
+            ).fetchone()
+
+            # Case 1: New task
+            if current is None:
+                if expected_version is not None and expected_version != 0:
+                    conn.rollback()
+                    return {
+                        "ok": False,
+                        "conflict": True,
+                        "event_type": None,
+                        "reason": f"Task '{task_id}' does not exist (expected v{expected_version}).",
+                        "task": None,
+                    }
+
+                new_title = title or task_id
+                new_notes = notes or ""
+                actor = updated_by or assigned_to
+                event_type = "claimed" if status == "in_progress" and assigned_to else "created"
+
+                conn.execute(
+                    """
+                    INSERT INTO tasks (id, title, status, assigned_to, notes, version, updated_by, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 1, ?, CURRENT_TIMESTAMP);
+                    """,
+                    (task_id, new_title, status, assigned_to, new_notes, actor),
+                )
+                _record_task_event(
+                    conn, task_id, 1, event_type, status, assigned_to, actor, new_notes
+                )
+                created = conn.execute(
+                    "SELECT * FROM tasks WHERE id = ?;", (task_id,)
+                ).fetchone()
+                conn.commit()
+                return {
+                    "ok": True,
+                    "conflict": False,
+                    "event_type": event_type,
+                    "reason": "",
+                    "task": dict(created),
+                }
+
+            # Case 2: Existing task — check conflicts
+            current_dict = dict(current)
+            curr_ver = current_dict["version"]
+            curr_owner = current_dict.get("assigned_to")
+
+            if expected_version is not None and curr_ver != expected_version:
+                conn.rollback()
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "event_type": None,
+                    "reason": f"Version mismatch: expected v{expected_version}, current is v{curr_ver}.",
+                    "task": current_dict,
+                }
+
+            if (
+                expected_version is None
+                and current_dict["status"] == "in_progress"
+                and curr_owner
+                and assigned_to is not None
+                and assigned_to != curr_owner
+            ):
+                conn.rollback()
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "event_type": None,
+                    "reason": (
+                        f"Task is already in_progress by @{curr_owner} (v{curr_ver}). "
+                        f"Pass expected_version={curr_ver} for an intentional handoff."
+                    ),
+                    "task": current_dict,
+                }
+
+            # Merge only supplied fields inside the lock
+            new_title = title if title is not None else current_dict["title"]
+            new_owner = assigned_to if assigned_to is not None else curr_owner
+            new_notes = notes if notes is not None else current_dict.get("notes", "")
+            actor = updated_by if updated_by is not None else new_owner
+            new_ver = curr_ver + 1
+
+            cursor = conn.execute(
+                """
+                UPDATE tasks
+                SET title = ?, status = ?, assigned_to = ?, notes = ?, updated_by = ?,
+                    version = version + 1, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND version = ?;
+                """,
+                (new_title, status, new_owner, new_notes, actor, task_id, curr_ver),
+            )
+            if cursor.rowcount == 0:
+                conn.rollback()
+                latest = conn.execute(
+                    "SELECT * FROM tasks WHERE id = ?;", (task_id,)
+                ).fetchone()
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "event_type": None,
+                    "reason": "Concurrent modification detected.",
+                    "task": dict(latest) if latest else None,
+                }
+
+            if status == "completed":
+                event_type = "completed"
+            elif curr_owner and new_owner and new_owner != curr_owner:
+                event_type = "handed_off"
+            elif status == "in_progress" and not curr_owner and new_owner:
+                event_type = "claimed"
+            else:
+                event_type = "updated"
+
+            _record_task_event(
+                conn, task_id, new_ver, event_type, status, new_owner, actor, new_notes
+            )
+            updated = conn.execute(
+                "SELECT * FROM tasks WHERE id = ?;", (task_id,)
+            ).fetchone()
+            conn.commit()
+            return {
+                "ok": True,
+                "conflict": False,
+                "event_type": event_type,
+                "reason": "",
+                "task": dict(updated),
+            }
+
+        except sqlite3.OperationalError as e:
+            if conn.in_transaction:
+                conn.rollback()
+            if ("locked" in str(e).lower() or "busy" in str(e).lower()) and attempt < 2:
+                time.sleep(0.02 * (attempt + 1))
+                continue
+            if "locked" in str(e).lower() or "busy" in str(e).lower():
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "event_type": None,
+                    "reason": "Database busy; please retry.",
+                    "task": None,
+                }
+            raise
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    return {
+        "ok": False,
+        "conflict": True,
+        "event_type": None,
+        "reason": "Database busy; please retry.",
+        "task": None,
+    }
+def get_task_history(
+    task_id: str,
+    limit: int = 20,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieves the chronological event trail for a given task."""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, task_id, version, event_type, status, assigned_to, actor, notes, created_at
+            FROM task_events
+            WHERE task_id = ?
+            ORDER BY version ASC, id ASC
+            LIMIT ?;
+            """,
+            (task_id, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+    
 # --- Conversation Turns Operations ---
 
 def insert_turn(

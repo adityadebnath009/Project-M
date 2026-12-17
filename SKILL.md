@@ -52,31 +52,37 @@ On your first turn in a repository or when beginning a new milestone, fetch the 
 
 ### Step 2: Claiming and Updating Task Batons
 
-Coordinate cross-agent work through **Tier 3 Task Batons**:
+Coordinate cross-agent work through **Tier 3 Task Batons** using optimistic Compare-And-Swap (`expected_version`) so agents never overwrite each other:
 
 #### Claiming a Task:
-When beginning work on a pending item or declaring a new task:
+When beginning work on an existing pending item (pass `expected_version` from `[vN]` on `get_project_board()`) or declaring a new task:
 ```json
 // Tool: update_task
 {
   "task_id": "auth-oauth2-flow",
   "status": "in_progress",
   "assigned_to": "antigravity",
+  "expected_version": 1,
   "notes": "Implementing PKCE authorization handler in src/auth.py"
 }
 ```
 
 #### Completing a Task:
-When tests pass and implementation is complete:
+When tests pass and implementation is complete (pass the latest `expected_version`):
 ```json
 // Tool: update_task
 {
   "task_id": "auth-oauth2-flow",
   "status": "completed",
   "assigned_to": "antigravity",
+  "expected_version": 2,
   "notes": "Verified with 12 unit tests passing."
 }
 ```
+
+#### Conflict & Sequential Handoff Rules:
+- **Stop on Conflict**: If `update_task` returns `CONFLICT`, STOP immediately — do NOT work on that task. Pick another pending task or inspect the current owner's state via `get_project_board()`.
+- **Sequential Handoffs**: Before continuing a task owned by another agent, call `get_task_history(task_id)` to read all prior notes and handoffs, then pass `expected_version` explicitly to claim/take over.
 
 ---
 

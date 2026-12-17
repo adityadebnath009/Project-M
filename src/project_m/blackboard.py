@@ -119,15 +119,18 @@ def compile_briefing_card(
     if in_progress_tasks or pending_tasks or completed_tasks:
         t_lines = ["### 📋 Active Tasks"]
         for t in in_progress_tasks[:task_limit]:
+            ver = t.get("version", 1)
             owner = t.get("assigned_to") or "UNASSIGNED"
             notes = f" — *{t['notes']}*" if t.get("notes") else ""
-            t_lines.append(f"- **[IN PROGRESS]** `{t['id']}`: {t['title']} (Owner: @{owner}){notes}")
+            t_lines.append(f"- **[IN PROGRESS]** `{t['id']}` [v{ver}]: {t['title']} (Owner: @{owner}){notes}")
         if len(in_progress_tasks) > task_limit:
             t_lines.append(f"- *... and {len(in_progress_tasks) - task_limit} more in-progress task(s)*")
 
         for t in pending_tasks[:task_limit]:
+            ver = t.get("version", 1)
             owner = f" (Assigned: @{t['assigned_to']})" if t.get("assigned_to") else ""
-            t_lines.append(f"- **[PENDING]** `{t['id']}`: {t['title']}{owner}")
+            t_lines.append(f"- **[PENDING]** `{t['id']}` [v{ver}]: {t['title']}{owner}")
+            
         if len(pending_tasks) > task_limit:
             t_lines.append(f"- *... and {len(pending_tasks) - task_limit} more pending task(s)*")
 
