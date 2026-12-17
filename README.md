@@ -39,12 +39,16 @@ Deterministic 4-tier context compilation. Sub-2ms latency. Zero cloud dependenci
 ## ⚡ Quick Start
 
 ```bash
-uv tool install git+https://github.com/adityadebnath009/Project-M.git   # Install CLI & MCP server
-project-m board                                                        # Compile & render state card
+pip install mcp-project-m   # Install from PyPI (or: uv tool install mcp-project-m)
+project-m board             # Compile & render your Living State Card
 # → ◆ PROJECT-M v0.1.2 • Living State Card ● TIER 1 ACTIVE [49/450 tokens]
 ```
 
-Run `project-m setup all` to auto-link **Claude Desktop**, **Antigravity**, and **Codex**, or `project-m` to open the interactive REPL. See [Full Setup](#-full-setup) for zero-install (`uvx`) and manual options.
+Run `project-m setup all` to auto-link **Claude Desktop**, **Antigravity**, and **Codex**, or `project-m` to open the interactive REPL. See [Full Setup](#-full-setup) for zero-install (`uvx`) and source options.
+
+<div align="center">
+  <img src="assets/demo.gif" alt="Project-M Baton Handoff & CAS Conflict Demo" width="800" />
+</div>
 
 ---
 
@@ -200,7 +204,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 You don’t even need to clone the repository. Run this single command inside **any project directory**:
 
 ```bash
-uvx --from git+https://github.com/adityadebnath009/Project-M.git project-m
+uvx --from mcp-project-m project-m
 ```
 
 `uvx` fetches Project-M into an isolated environment, renders the **copper Brutalist Chevron logo**, displays live project telemetry, and immediately drops you into the interactive shell:
@@ -247,7 +251,7 @@ uv run project-m setup -c codex
 If you want `project-m` permanently available in your shell like `git` or `docker`:
 
 ```bash
-uv tool install git+https://github.com/adityadebnath009/Project-M.git
+uv tool install mcp-project-m   # or: pip install mcp-project-m
 ```
 
 Now navigate to **any repository** on your computer and simply run:
