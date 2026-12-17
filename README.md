@@ -46,6 +46,9 @@ project-m board             # Compile & render your Living State Card
 
 Run `project-m setup all` to auto-link **Claude Desktop**, **Antigravity**, and **Codex**, or `project-m` to open the interactive REPL. See [Full Setup](#-full-setup) for zero-install (`uvx`) and source options.
 
+### 🎬 See It In Action
+> **`@claude`** claims a task (`v1`), **`@codex`** gets blocked by the atomic **CAS Baton Guard** (`CONFLICT`) instead of overwriting it, and **`@claude`** safely hands off to **`@antigravity`** (`v2`) — rendered into a `< 450`-token Living State Card.
+
 <div align="center">
   <img src="assets/demo.gif" alt="Project-M Baton Handoff & CAS Conflict Demo" width="800" />
 </div>
