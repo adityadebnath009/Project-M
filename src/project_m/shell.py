@@ -105,8 +105,12 @@ def _print_shell_banner() -> None:
     else:
         task_str = f"{summary['in_progress_tasks']} active, {summary['pending_tasks']} pending"
 
+    header_id = f"{username}@{repo_name}"
+    if len(header_id) > 28:
+        header_id = header_id[:25] + "..."
+
     stats = [
-        f"[bold #F59E0B]{username}@{repo_name}[/bold #F59E0B]  [bold #10B981]● REPL ACTIVE[/bold #10B981]",
+        f"[bold #F59E0B]{header_id}[/bold #F59E0B]  [bold #10B981]● REPL ACTIVE[/bold #10B981]",
         "[dim]─────────────────────────────────────────────────[/dim]",
         "[bold white]Engine:[/bold white]     4-Tier Lossless State Compiler",
         f"[bold white]Storage:[/bold white]    SQLite WAL ({rel_db})",

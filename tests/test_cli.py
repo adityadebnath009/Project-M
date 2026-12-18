@@ -14,7 +14,9 @@ from project_m.setup import configure_codex, configure_json_client, run_setup
 @pytest.fixture
 def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CliRunner:
     """Fixture providing Click's CLI test runner in an isolated temp workspace."""
-    monkeypatch.chdir(tmp_path)
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    monkeypatch.chdir(ws)
     return CliRunner()
 
 
@@ -50,7 +52,19 @@ def test_cli_default_invocation_launches_shell(runner: CliRunner):
     assert "Goodbye!" in result.output
 
 
-def test_cli_shell_command(runner: CliRunner, tmp_path: Path):
+def test_cli_shell_banner_narrow_80_col_long_repo_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Ensures ● REPL ACTIVE does not wrap at 80 columns even inside long directory names."""
+    long_ws = tmp_path / "very_long_repository_directory_name_for_ci_test"
+    long_ws.mkdir()
+    monkeypatch.chdir(long_ws)
+    monkeypatch.setenv("COLUMNS", "80")
+
+    result = CliRunner().invoke(main, [], input="/exit\n")
+    assert result.exit_code == 0
+    assert "REPL ACTIVE" in result.output
+
+
+def test_cli_shell_command(runner: CliRunner):
     """Verifies project-m shell with task, decision, pin, and auto-export commands."""
     commands = (
         "/task test-t1 in_progress @claude 'Testing shell'\n"
@@ -70,12 +84,12 @@ def test_cli_shell_command(runner: CliRunner, tmp_path: Path):
     assert "Pinned decision" in result.output
     assert "test-t1" in result.output
     assert "ADR-T1" in result.output
-    decisions_md = tmp_path / ".project-m" / "DECISIONS.md"
+    decisions_md = Path.cwd() / ".project-m" / "DECISIONS.md"
     assert decisions_md.exists()
     assert "`[PINNED]`" in decisions_md.read_text(encoding="utf-8")
 
 
-def test_cli_shell_unpin_syncs_decisions_md_and_missing_pin(runner: CliRunner, tmp_path: Path):
+def test_cli_shell_unpin_syncs_decisions_md_and_missing_pin(runner: CliRunner):
     """Verifies /unpin updates DECISIONS.md and missing /pin IDs report cleanly."""
     commands = (
         "/decide ADR-UNPIN 'Temp Core' 'Rationale text' --pin\n"
@@ -88,7 +102,7 @@ def test_cli_shell_unpin_syncs_decisions_md_and_missing_pin(runner: CliRunner, t
     assert "Unpinned decision [ADR-UNPIN]" in result.output
     assert "Decision 'ADR-DOES-NOT-EXIST' not found." in result.output
 
-    decisions_md = tmp_path / ".project-m" / "DECISIONS.md"
+    decisions_md = Path.cwd() / ".project-m" / "DECISIONS.md"
     assert decisions_md.exists()
     md_text = decisions_md.read_text(encoding="utf-8")
     assert "### [ADR-UNPIN] Temp Core" in md_text
