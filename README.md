@@ -24,6 +24,10 @@ Deterministic 4-tier context compilation. Sub-2ms latency. Zero cloud dependenci
 
 <br/>
 
+<a href="https://www.producthunt.com/products/project-m?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-project-m" target="_blank" rel="noopener noreferrer"><img alt="Project-M - Local-first context engine &amp; blackboard for AI agents | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1369559&amp;theme=neutral&amp;t=1797596567680"></a>
+
+<br/>
+
 [Quick Start](#-quick-start) •
 [Overview](#-overview) •
 [Architecture](#-architecture) •
