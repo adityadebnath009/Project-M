@@ -1,6 +1,6 @@
 [project]
 name = "mcp-project-m"
-version = "0.1.2"
+version = "0.2.0"
 description = "Local-first context engine & verified blackboard synchronizing state across Claude, Codex, and Antigravity"
 readme = "README.md"
 license = { text = "MIT" }

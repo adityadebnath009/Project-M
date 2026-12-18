@@ -9,16 +9,20 @@ import pytest
 from project_m.storage.db import (
     add_decision,
     add_task,
+    count_decisions,
     get_board,
     get_connection,
     get_decisions,
     get_recent_turns,
+    get_staleness_metrics,
     get_task_history,
     get_tasks,
     init_db,
     insert_turn,
     mutate_task_cas,
+    pin_decision,
     resolve_db_path,
+    search_transcripts,
     set_board_value,
     update_task_status,
 )
@@ -437,3 +441,127 @@ def test_legacy_db_migration_adds_version_and_events(tmp_path: Path):
     assert res["ok"] is True
     assert res["task"]["version"] == 2
     assert len(get_task_history("legacy-1", db_path=legacy_db)) == 1
+
+
+def test_pinned_decisions_ordering_and_count(test_db: Path):
+    """29. Pinned ADRs sort ahead of unpinned ADRs and count_decisions tracks totals."""
+    add_decision("ADR-001", "Core Rule", "Always use WAL", "human", pinned=True, db_path=test_db)
+    add_decision("ADR-002", "Minor Choice", "Use Ruff", "claude", pinned=False, db_path=test_db)
+    add_decision("ADR-003", "Draft", "Pending review", "codex", status="proposed", db_path=test_db)
+
+    assert count_decisions(status="accepted", db_path=test_db) == 2
+    assert count_decisions(db_path=test_db) == 3
+
+    # Normal upsert without passing pinned keeps ADR-001 pinned
+    add_decision("ADR-001", "Core Rule", "Always use WAL + busy_timeout", "human", db_path=test_db)
+    ordered = get_decisions(limit=10, status="accepted", newest_first=True, pinned_first=True, db_path=test_db)
+    assert ordered[0]["id"] == "ADR-001"
+    assert ordered[0]["pinned"] == 1
+
+    assert pin_decision("ADR-002", pinned=True, db_path=test_db) is True
+    assert pin_decision("MISSING-ADR", pinned=True, db_path=test_db) is False
+
+
+def test_legacy_decisions_migration_adds_pinned_and_index(tmp_path: Path):
+    """30. Legacy databases without decisions.pinned migrate cleanly during init_db."""
+    legacy_db = tmp_path / "legacy_decisions.db"
+    conn = sqlite3.connect(str(legacy_db))
+    with conn:
+        conn.execute(
+            """
+            CREATE TABLE decisions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                rationale TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'accepted',
+                decided_by TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO decisions (id, title, rationale, status, decided_by) VALUES ('ADR-OLD', 'Old Rule', 'Keep it', 'accepted', 'human');"
+        )
+    conn.close()
+
+    init_db(legacy_db)
+
+    rows = get_decisions(db_path=legacy_db)
+    assert len(rows) == 1
+    assert rows[0]["pinned"] == 0
+    assert pin_decision("ADR-OLD", pinned=True, db_path=legacy_db) is True
+
+
+def test_staleness_metrics_tracks_turns_after_last_state_update(test_db: Path):
+    """31. get_staleness_metrics counts turns ingested after the latest board/ADR/task update."""
+    conn = get_connection(test_db)
+    with conn:
+        conn.execute(
+            "INSERT INTO project_board (key, value, updated_at) VALUES ('goal', 'Test', '2026-01-01 00:00:00');"
+        )
+        for i in range(7):
+            conn.execute(
+                "INSERT INTO conversation_turns (id, source, session_id, role, content, created_at) "
+                "VALUES (?, 'claude', 's1', 'user', 'chatting', '2026-01-02 00:00:00');",
+                (f"t-{i}",),
+            )
+    conn.close()
+
+    assert get_staleness_metrics(db_path=test_db) == 7
+
+    set_board_value("current_milestone", "M1", db_path=test_db)
+    assert get_staleness_metrics(db_path=test_db) == 0
+
+
+def test_search_transcripts_handles_fts5_reserved_keywords(test_db: Path):
+    """32. FTS5 operators (NOT, AND, OR, NEAR) and punctuation-only queries never crash."""
+    insert_turn("fts-1", "codex", "s1", None, "user", "Check NOT NULL constraint OR fallback AND NEAR index", db_path=test_db)
+
+    assert len(search_transcripts("NOT", db_path=test_db)) == 1
+    assert len(search_transcripts("AND OR NEAR", db_path=test_db)) == 1
+    assert len(search_transcripts("NOT NULL", db_path=test_db)) == 1
+    assert search_transcripts("!!! ??? ---", db_path=test_db) == []
+
+
+def test_mutate_task_cas_new_task_expected_version_edge_cases(test_db: Path):
+    """33. Creating a missing task rejects expected_version > 0, and accepts expected_version == 0."""
+    rej = mutate_task_cas(
+        task_id="T-NEW",
+        status="in_progress",
+        assigned_to="codex",
+        expected_version=2,
+        db_path=test_db,
+    )
+    assert rej["ok"] is False
+    assert rej["conflict"] is True
+    assert rej["task"] is None
+
+    ok = mutate_task_cas(
+        task_id="T-NEW",
+        status="in_progress",
+        assigned_to="codex",
+        expected_version=0,
+        notes="Created with v0 expectation",
+        db_path=test_db,
+    )
+    assert ok["ok"] is True
+    assert ok["conflict"] is False
+    assert ok["task"]["version"] == 1
+
+
+def test_add_decision_explicit_unpin_vs_preserved_pin(test_db: Path):
+    """34. Omitting pinned preserves 1; passing pinned=False explicitly unpins."""
+    add_decision("ADR-P", "Pin Test", "Original rationale", "human", pinned=True, db_path=test_db)
+    add_decision("ADR-P", "Pin Test", "Updated rationale", "claude", pinned=None, db_path=test_db)
+    assert get_decisions(db_path=test_db)[0]["pinned"] == 1
+
+    add_decision("ADR-P", "Pin Test", "Unpinned rationale", "human", pinned=False, db_path=test_db)
+    assert get_decisions(db_path=test_db)[0]["pinned"] == 0
+
+
+def test_staleness_metrics_with_zero_structured_state(test_db: Path):
+    """35. Raw turns count as stale even when board, decisions, and tasks are all empty."""
+    for i in range(6):
+        insert_turn(f"raw-{i}", "antigravity", "s1", None, "user", f"Msg {i}", db_path=test_db)
+
+    assert get_staleness_metrics(db_path=test_db) == 6

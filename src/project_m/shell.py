@@ -23,6 +23,7 @@ from rich.text import Text
 from project_m.blackboard import (
     compile_briefing_card,
     count_tokens,
+    export_decisions_md,
     export_project_state_md,
     get_project_summary,
 )
@@ -34,6 +35,7 @@ from project_m.storage.db import (
     get_board,
     get_decisions,
     get_tasks,
+    pin_decision,
     resolve_db_path,
     set_board_value,
 )
@@ -47,6 +49,8 @@ SLASH_COMMANDS = [
     "/task",
     "/decisions",
     "/decide",
+    "/pin",
+    "/unpin",
     "/fetch",
     "/export",
     "/setup",
@@ -144,7 +148,8 @@ def _handle_help() -> None:
     table.add_row("/tasks", "List task graph & owners", "/tasks")
     table.add_row("/task", "Add or update a task baton", '/task task-05 in_progress @codex "Notes"')
     table.add_row("/decisions", "List architectural decision records", "/decisions")
-    table.add_row("/decide", "Record a new binding ADR", '/decide ADR-003 "Title" "Rationale"')
+    table.add_row("/decide", "Record a new binding ADR", '/decide ADR-003 "Title" "Rationale" [--pin]')
+    table.add_row("/pin", "Pin or unpin an ADR on Tier 1", "/pin ADR-001 | /unpin ADR-001")
     table.add_row("/fetch", "Display Neofetch specs screen", "/fetch")
     table.add_row("/export", "Export state card to Markdown", "/export [filename]")
     table.add_row("/setup", "One-click configure AI clients", "/setup [all|claude|codex]")
@@ -229,14 +234,16 @@ def _handle_decisions_list() -> None:
 
     table = Table(title="Architectural Decision Records (ADRs)", box=box.SIMPLE_HEAD, border_style="dim", expand=True)
     table.add_column("ID", style="bold cyan", width=12)
+    table.add_column("Pin", style="bold #F59E0B", width=5)
     table.add_column("Title", style="bold white", width=26)
     table.add_column("Status", width=12)
     table.add_column("Decided By", style="#F59E0B", width=14)
     table.add_column("Rationale", style="dim")
 
     for d in decisions:
+        pin_mark = "★" if d.get("pinned") else ""
         status_styled = f"[green]{d['status']}[/green]" if d["status"] == "accepted" else f"[dim]{d['status']}[/dim]"
-        table.add_row(d["id"], d["title"], status_styled, f"@{d.get('decided_by', 'agent')}", d.get("rationale", ""))
+        table.add_row(d["id"], pin_mark, d["title"], status_styled, f"@{d.get('decided_by', 'agent')}", d.get("rationale", ""))
 
     console.print(table)
 
@@ -244,17 +251,20 @@ def _handle_decisions_list() -> None:
 def _handle_decide(args: list[str]) -> None:
     """
     Records an architectural decision:
-    /decide <id> "<title>" "<rationale>" [status]
+    /decide <id> "<title>" "<rationale>" [status] [--pin]
     """
-    if len(args) < 3:
-        console.print('[bold yellow]Usage:[/bold yellow] /decide <decision_id> "<title>" "<rationale>" [status]')
-        console.print('Example: /decide ADR-003 "Pydantic v2" "Strict data validation across boundaries" accepted\n')
+    pin_flag = "--pin" in args
+    clean_args = [a for a in args if a != "--pin"]
+
+    if len(clean_args) < 3:
+        console.print('[bold yellow]Usage:[/bold yellow] /decide <decision_id> "<title>" "<rationale>" [status] [--pin]')
+        console.print('Example: /decide ADR-003 "Pydantic v2" "Strict data validation across boundaries" accepted --pin\n')
         return
 
-    d_id = args[0]
-    title = args[1]
-    rationale = args[2]
-    status = args[3] if len(args) > 3 else "accepted"
+    d_id = clean_args[0]
+    title = clean_args[1]
+    rationale = clean_args[2]
+    status = clean_args[3] if len(clean_args) > 3 else "accepted"
 
     add_decision(
         decision_id=d_id,
@@ -262,8 +272,11 @@ def _handle_decide(args: list[str]) -> None:
         rationale=rationale,
         decided_by="human",
         status=status,
+        pinned=True if pin_flag else None,
     )
-    console.print(f"  [bold #10B981]✓[/bold #10B981] Recorded decision [bold cyan][{d_id}][/bold cyan]: '{title}' ({status})")
+    export_decisions_md()
+    pin_note = " [PINNED]" if pin_flag else ""
+    console.print(f"  [bold #10B981]✓[/bold #10B981] Recorded decision [bold cyan][{d_id}][/bold cyan]: '{title}' ({status}){pin_note}")
 
 
 def start_shell() -> None:
@@ -328,6 +341,18 @@ def start_shell() -> None:
 
             elif base_cmd == "decide":
                 _handle_decide(args)
+
+            elif base_cmd in ("pin", "unpin"):
+                if not args:
+                    console.print(f"[bold yellow]Usage:[/bold yellow] /{base_cmd} <decision_id>")
+                else:
+                    is_pin = base_cmd == "pin"
+                    if pin_decision(args[0], pinned=is_pin):
+                        export_decisions_md()
+                        label = "Pinned" if is_pin else "Unpinned"
+                        console.print(f"  [bold #10B981]✓[/bold #10B981] {label} decision [bold cyan][{args[0]}][/bold cyan]")
+                    else:
+                        console.print(f"  [yellow]Decision '{args[0]}' not found.[/yellow]")
 
             elif base_cmd == "fetch":
                 render_fetch_screen()

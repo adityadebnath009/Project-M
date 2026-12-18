@@ -8,12 +8,15 @@ import pytest
 from project_m.blackboard import (
     compile_briefing_card,
     count_tokens,
+    export_decisions_md,
     export_project_state_md,
     get_project_summary,
 )
 from project_m.storage.db import (
     add_decision,
     add_task,
+    get_connection,
+    init_db,
     insert_turn,
     set_board_value,
     update_task_status,
@@ -169,3 +172,177 @@ def test_export_project_state_md(test_db: Path, tmp_path: Path):
     assert result_path.exists()
     content = result_path.read_text(encoding="utf-8")
     assert "Export verification" in content
+
+
+def test_pinned_adr_survives_ledger_growth_and_shows_overflow_pointer(test_db: Path):
+    """Pinned core ADRs remain visible even when many newer ADRs are accepted."""
+    add_decision("ADR-001", "Core WAL Invariant", "Use SQLite WAL mode", "human", pinned=True, db_path=test_db)
+    for i in range(2, 12):
+        add_decision(f"ADR-{i:03d}", f"Tactical Rule {i}", f"Minor detail #{i}", "claude", db_path=test_db)
+
+    card = compile_briefing_card(db_path=test_db, target_tokens=450)
+    assert "[ADR-001]" in card
+    assert "[PINNED]" in card
+    assert "more accepted ADR(s) in Tier 2 — call list_decisions()" in card
+
+
+def test_strict_token_budget_with_oversized_constraints_and_tasks(test_db: Path):
+    """All sections respect target_tokens even with bloated constraints and tasks."""
+    set_board_value("goal", "Verify Strict Budget", db_path=test_db)
+    set_board_value("current_milestone", "M1", db_path=test_db)
+    huge_constraints = "\n".join(f"Constraint #{i}: Always validate payload schema RFC-{9000 + i} strictly." for i in range(25))
+    set_board_value("constraints", huge_constraints, db_path=test_db)
+
+    for i in range(10):
+        add_task(f"T-{i}", f"Extended task description number {i}", status="in_progress", assigned_to="claude", db_path=test_db)
+
+    card = compile_briefing_card(db_path=test_db, target_tokens=450)
+    assert count_tokens(card) <= 450
+
+
+def test_staleness_warning_triggers_on_state_drift(test_db: Path):
+    """Flags state drift when 6+ raw turns arrive after the last structured state update."""
+    init_db(test_db)
+    conn = get_connection(test_db)
+    with conn:
+        conn.execute(
+            "INSERT INTO project_board (key, value, updated_at) VALUES ('current_milestone', 'M1', '2026-01-01 00:00:00');"
+        )
+        for i in range(6):
+            conn.execute(
+                "INSERT INTO conversation_turns (id, source, session_id, role, content, created_at) "
+                "VALUES (?, 'codex', 's1', 'user', 'Discussing unrecorded design choice', '2026-01-02 00:00:00');",
+                (f"stale-{i}",),
+            )
+    conn.close()
+
+    card = compile_briefing_card(db_path=test_db)
+    assert "Possible state drift: 6 conversation turns" in card
+
+
+def test_export_decisions_md_is_deterministic_and_grouped(test_db: Path):
+    """export_decisions_md writes deterministic Markdown grouped by status with [PINNED] tags."""
+    add_decision("ADR-001", "Core WAL", "PRAGMA journal_mode=WAL", "human", status="accepted", pinned=True, db_path=test_db)
+    add_decision("ADR-002", "Old JSON", "Legacy JSON", "claude", status="superseded", db_path=test_db)
+
+    out1 = export_decisions_md(db_path=test_db)
+    content1 = out1.read_text(encoding="utf-8")
+    assert out1 == test_db.parent / "DECISIONS.md"
+    assert "## Accepted" in content1
+    assert "## Superseded" in content1
+    assert "### [ADR-001] Core WAL `[PINNED]`" in content1
+
+    out2 = export_decisions_md(db_path=test_db)
+    assert out2.read_text(encoding="utf-8") == content1
+
+
+def test_repo_level_target_tokens_override_and_invalid_fallback(test_db: Path):
+    """Verifies board['target_tokens'] overrides default 450, and ignores invalid values."""
+    set_board_value("goal", "Budget override verification", db_path=test_db)
+    set_board_value("current_milestone", "M2", db_path=test_db)
+    for i in range(6):
+        add_decision(f"ADR-{i:03d}", f"Rule {i}", f"Detailed specification rule #{i} RFC-{8000 + i}", "claude", db_path=test_db)
+
+    set_board_value("target_tokens", "220", db_path=test_db)
+    card_override = compile_briefing_card(db_path=test_db)
+    assert count_tokens(card_override) <= 220
+
+    set_board_value("target_tokens", "not-a-number", db_path=test_db)
+    card_fallback = compile_briefing_card(db_path=test_db)
+    assert count_tokens(card_fallback) <= 450
+
+
+def test_multiple_pinned_adrs_preserve_exact_overflow_count(test_db: Path):
+    """All pinned ADRs stay visible and the overflow pointer reports the exact remaining count."""
+    set_board_value("current_milestone", "M1", db_path=test_db)
+    for i in range(1, 4):
+        add_decision(f"ADR-PIN-{i}", f"Core Invariant {i}", f"Must keep rule {i}", "human", pinned=True, db_path=test_db)
+    for i in range(4, 14):
+        add_decision(f"ADR-{i:03d}", f"Minor Choice {i}", f"Short note {i}", "codex", db_path=test_db)
+
+    card = compile_briefing_card(db_path=test_db, max_decisions=5, target_tokens=450)
+    for i in range(1, 4):
+        assert f"[ADR-PIN-{i}]" in card
+    assert "more accepted ADR(s) in Tier 2 — call list_decisions()" in card
+
+
+def test_export_decisions_md_empty_and_all_status_sections(test_db: Path):
+    """Verifies empty export message and canonical section order across all statuses."""
+    empty_out = export_decisions_md(db_path=test_db)
+    assert "*No architectural decisions recorded yet.*" in empty_out.read_text(encoding="utf-8")
+
+    add_decision("ADR-1", "Proposed Choice", "Try approach X", "claude", status="proposed", db_path=test_db)
+    add_decision("ADR-2", "Rejected Idea", "Drop approach Y", "codex", status="rejected", db_path=test_db)
+    add_decision("ADR-3", "Pinned Core", "WAL mode mandatory", "human", status="accepted", pinned=True, db_path=test_db)
+    add_decision("ADR-4", "Old Rule", "Replaced later", "human", status="superseded", db_path=test_db)
+
+    out = export_decisions_md(db_path=test_db)
+    text = out.read_text(encoding="utf-8")
+    idx_acc = text.index("## Accepted")
+    idx_prop = text.index("## Proposed")
+    idx_sup = text.index("## Superseded")
+    idx_rej = text.index("## Rejected")
+    assert idx_acc < idx_prop < idx_sup < idx_rej
+    assert "### [ADR-3] Pinned Core `[PINNED]`" in text
+
+
+def test_staleness_warning_clears_after_structured_state_update(test_db: Path):
+    """Recording a structured update after stale turns clears the drift warning."""
+    init_db(test_db)
+    conn = get_connection(test_db)
+    with conn:
+        conn.execute(
+            "INSERT INTO project_board (key, value, updated_at) VALUES ('current_milestone', 'M1', '2026-01-01 00:00:00');"
+        )
+        for i in range(6):
+            conn.execute(
+                "INSERT INTO conversation_turns (id, source, session_id, role, content, created_at) "
+                "VALUES (?, 'codex', 's1', 'user', 'Stale chat turn', '2026-01-02 00:00:00');",
+                (f"drift-{i}",),
+            )
+    conn.close()
+
+    stale_card = compile_briefing_card(db_path=test_db)
+    assert "Possible state drift: 6 conversation turns" in stale_card
+
+    # Structured update newer than '2026-01-02 00:00:00' clears drift
+    add_task("T-FRESH", "Sync state", status="in_progress", assigned_to="claude", db_path=test_db)
+    fresh_card = compile_briefing_card(db_path=test_db)
+    assert "Possible state drift" not in fresh_card
+
+
+def test_nonpositive_target_tokens_override_and_ultra_tiny_explicit_budget(test_db: Path):
+    """Non-positive board target_tokens fall back to 450; ultra-tiny explicit budgets stay safe."""
+    set_board_value("goal", "Safety Bound", db_path=test_db)
+    set_board_value("current_milestone", "M1", db_path=test_db)
+    add_decision("ADR-1", "Rule One", "Details here", "human", db_path=test_db)
+    add_task("T-1", "Active work", status="in_progress", assigned_to="claude", db_path=test_db)
+    insert_turn("t-1", "codex", "s1", None, "user", "Turn message", db_path=test_db)
+
+    for bad_val in ("0", "-50"):
+        set_board_value("target_tokens", bad_val, db_path=test_db)
+        card = compile_briefing_card(db_path=test_db)
+        assert "[ADR-1]" in card
+        assert count_tokens(card) <= 450
+
+    tiny_card = compile_briefing_card(db_path=test_db, max_decisions=0, max_turns=0, target_tokens=1)
+    assert "# Project-M: Living Project Board" in tiny_card
+    assert "### ⚠️ Attention Required" not in tiny_card
+    assert "### 🔄 Recent Activity" not in tiny_card
+
+
+def test_export_decisions_md_custom_status_and_multiline_rationale(test_db: Path):
+    """export_decisions_md handles non-standard statuses and multiline rationale cleanly."""
+    add_decision(
+        "ADR-CUST",
+        "Custom Status",
+        "Line 1 constraint\nLine 2 detail",
+        "claude",
+        status="archived",
+        db_path=test_db,
+    )
+    out = export_decisions_md(db_path=test_db)
+    text = out.read_text(encoding="utf-8")
+    assert "## Archived" in text
+    assert "### [ADR-CUST] Custom Status" in text
+    assert "Line 1 constraint\nLine 2 detail" in text

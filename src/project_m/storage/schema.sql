@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     rationale TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'accepted',
     decided_by TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS tasks (
@@ -52,7 +53,6 @@ CREATE INDEX IF NOT EXISTS idx_turns_source ON conversation_turns(source);
 CREATE INDEX IF NOT EXISTS idx_turns_created ON conversation_turns(created_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_task_events_task_id ON task_events(task_id, version);
-
 
 -- Full-Text Search (FTS5) over historical conversation turns
 CREATE VIRTUAL TABLE IF NOT EXISTS conversation_turns_fts USING fts5(

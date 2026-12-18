@@ -17,10 +17,13 @@ from project_m.adapters.antigravity import harvest_antigravity
 from project_m.adapters.claude_code import harvest_claude_code
 from project_m.adapters.codex import harvest_codex
 from project_m.storage.db import (
+    count_decisions,
     get_board,
     get_decisions,
     get_recent_turns,
+    get_staleness_metrics,
     get_tasks,
+    resolve_db_path,
 )
 
 
@@ -43,107 +46,180 @@ def count_tokens(text: str) -> int:
     except Exception:
         return max(1, int(len(text) / 3.8))
 
+def _fit_section_lines(
+    header: str,
+    lines: list[str],
+    existing_sections: list[str],
+    max_tokens: int,
+    overflow_msg: str | None = None,
+    total_count: int | None = None,
+) -> str | None:
+    """
+    Appends as many `lines` under `header` as fit within `max_tokens`.
+    Always reserves room for `overflow_msg` if items are trimmed (pass `{n}` in `overflow_msg`).
+    """
+    if not lines:
+        return None
+
+    actual_total = total_count if total_count is not None else len(lines)
+    prefix = "\n\n".join(existing_sections)
+    sep = "\n\n" if prefix else ""
+    kept: list[str] = []
+
+    for idx, line in enumerate(lines):
+        remaining = actual_total - (idx + 1)
+        tail = f"\n{overflow_msg.format(n=remaining)}" if (overflow_msg and remaining > 0) else ""
+        candidate = f"{prefix}{sep}{header}\n" + "\n".join(kept + [line]) + tail
+        if count_tokens(candidate) <= max_tokens:
+            kept.append(line)
+        else:
+            break
+
+    if not kept:
+        if overflow_msg:
+            fallback = f"{header}\n{overflow_msg.format(n=actual_total)}"
+            if count_tokens(f"{prefix}{sep}{fallback}") <= max_tokens:
+                return fallback
+        return None
+
+    trimmed = actual_total - len(kept)
+    block = [header, *kept]
+    if overflow_msg and trimmed > 0:
+        block.append(overflow_msg.format(n=trimmed))
+    return "\n".join(block)
+
 
 def compile_briefing_card(
     db_path: Path | None = None,
     max_turns: int = 2,
     max_decisions: int = 5,
-    target_tokens: int = 450,
+    target_tokens: int | None = None,
 ) -> str:
     """
     Compiles the deterministic Tier 1 State Card.
-    
+
     Structure:
     - 🎯 Goal & Binding Invariants (Lossless constraints)
-    - 🏛️ Accepted Decisions (Verbatim parameters + provenance)
-    - 📋 Active Tasks & Handoff Baton (Owners + completed summary)
-    - ⚠️ Attention Required (Health alerts: unowned tasks, unverified completions)
+    - 🏛️ Accepted Decisions (Pinned first -> newest, with Tier 2 overflow pointer)
+    - 📋 Active Tasks & Handoff Baton (Owners + version + completed summary)
+    - ⚠️ Attention Required (Health alerts + state drift check)
     - 🔄 Ambient Context (Recent turns, budget-permitting)
     """
     board = get_board(db_path)
-    # Dynamic capacity sizing based on target_tokens budget
-    if target_tokens <= 250:
-        decision_limit = 1
-        task_limit = 1
-    elif target_tokens <= 350:
-        decision_limit = 2
-        task_limit = 2
-    elif target_tokens <= 500:
-        decision_limit = 3
-        task_limit = 3
-    else:
-        decision_limit = max_decisions
-        task_limit = 5
 
-    decisions = get_decisions(limit=decision_limit, status="accepted", newest_first=True, db_path=db_path)
+    if target_tokens is None:
+        raw_override = board.get("target_tokens")
+        try:
+            parsed = int(raw_override) if raw_override is not None else 450
+            effective_target = parsed if parsed > 0 else 450
+        except (TypeError, ValueError):
+            effective_target = 450
+    else:
+        effective_target = target_tokens
+
+    total_accepted = count_decisions(status="accepted", db_path=db_path)
+    decisions = get_decisions(
+        limit=max_decisions,
+        status="accepted",
+        newest_first=True,
+        pinned_first=True,
+        db_path=db_path,
+    )
     in_progress_tasks = get_tasks(status="in_progress", db_path=db_path)
     pending_tasks = get_tasks(status="pending", db_path=db_path)
     completed_tasks = get_tasks(status="completed", db_path=db_path)
 
     sections: list[str] = []
 
-    # 1. Header & Project Goal
+    # 1. Header & Project Goal (always included)
     sections.append("# Project-M: Living Project Board")
     goal = board.get("goal", "Define project goals in project_board ('goal').")
     sections.append(f"**Goal**: {goal}")
 
-    # 2. Binding Constraints (Verbatim technical parameters)
+    has_tasks = bool(in_progress_tasks or pending_tasks or completed_tasks)
+    has_decisions = total_accepted > 0
+
+    # 2. Binding Constraints (parsed verbatim; reserve modest headroom if decisions/tasks exist)
     constraints_raw = board.get("constraints", "")
     if constraints_raw:
-        c_lines = ["### 🔒 Binding Constraints"]
+        c_items: list[str] = []
         for line in constraints_raw.split("\n"):
             line = line.strip()
             if line:
-                if not line.startswith("-") and not line.startswith("*"):
-                    c_lines.append(f"- {line}")
-                else:
-                    c_lines.append(line)
-        sections.append("\n".join(c_lines))
+                c_items.append(line if line.startswith(("-", "*")) else f"- {line}")
+        if c_items:
+            reserve = (90 if has_decisions else 0) + (90 if has_tasks else 0)
+            c_cap = max(count_tokens("\n\n".join(sections)), effective_target - reserve)
+            c_section = _fit_section_lines(
+                "### 🔒 Binding Constraints",
+                c_items,
+                sections,
+                max_tokens=c_cap,
+                overflow_msg="- *... and {n} more constraint(s)*",
+            )
+            if c_section:
+                sections.append(c_section)
 
-    # 3. Accepted Decisions (ADR Ledger with Provenance)
+    # 3. Accepted Decisions (Pinned First -> Newest, with Tier 2 overflow pointer)
     if decisions:
-        d_lines = ["### 🏛️ Active Decisions (Accepted)"]
+        d_items: list[str] = []
         for d in decisions:
             decided_by = d.get("decided_by", "unknown")
-            created_at = d.get("created_at", "")[:10]
-            rationale = d['rationale']
+            created_at = str(d.get("created_at", ""))[:10]
+            pin_badge = " `[PINNED]`" if d.get("pinned") else ""
+            rationale = d["rationale"]
             if len(rationale) > 100:
                 rationale = rationale[:97] + "..."
-            d_lines.append(
-                f"- **[{d['id']}] {d['title']}**: {rationale} "
+            d_items.append(
+                f"- **[{d['id']}] {d['title']}**{pin_badge}: {rationale} "
                 f"*(Recorded by {decided_by}, {created_at})*"
             )
-        sections.append("\n".join(d_lines))
+        reserve = 90 if has_tasks else 0
+        d_cap = max(count_tokens("\n\n".join(sections)), effective_target - reserve)
+        d_section = _fit_section_lines(
+            "### 🏛️ Active Decisions (Accepted)",
+            d_items,
+            sections,
+            max_tokens=d_cap,
+            overflow_msg="- *... and {n} more accepted ADR(s) in Tier 2 — call list_decisions()*",
+            total_count=total_accepted,
+        )
+        if d_section:
+            sections.append(d_section)
 
     # 4. Active Tasks & Handoff Baton
-    if in_progress_tasks or pending_tasks or completed_tasks:
-        t_lines = ["### 📋 Active Tasks"]
-        for t in in_progress_tasks[:task_limit]:
+    if has_tasks:
+        t_items: list[str] = []
+        for t in in_progress_tasks:
             ver = t.get("version", 1)
             owner = t.get("assigned_to") or "UNASSIGNED"
             notes = f" — *{t['notes']}*" if t.get("notes") else ""
-            t_lines.append(f"- **[IN PROGRESS]** `{t['id']}` [v{ver}]: {t['title']} (Owner: @{owner}){notes}")
-        if len(in_progress_tasks) > task_limit:
-            t_lines.append(f"- *... and {len(in_progress_tasks) - task_limit} more in-progress task(s)*")
-
-        for t in pending_tasks[:task_limit]:
+            t_items.append(
+                f"- **[IN PROGRESS]** `{t['id']}` [v{ver}]: {t['title']} (Owner: @{owner}){notes}"
+            )
+        for t in pending_tasks:
             ver = t.get("version", 1)
             owner = f" (Assigned: @{t['assigned_to']})" if t.get("assigned_to") else ""
-            t_lines.append(f"- **[PENDING]** `{t['id']}` [v{ver}]: {t['title']}{owner}")
-            
-        if len(pending_tasks) > task_limit:
-            t_lines.append(f"- *... and {len(pending_tasks) - task_limit} more pending task(s)*")
-
+            t_items.append(f"- **[PENDING]** `{t['id']}` [v{ver}]: {t['title']}{owner}")
         if completed_tasks:
-            t_lines.append(f"- *Completed ({len(completed_tasks)} tasks)*")
-        sections.append("\n".join(t_lines))
+            t_items.append(f"- *Completed ({len(completed_tasks)} tasks)*")
+
+        t_section = _fit_section_lines(
+            "### 📋 Active Tasks",
+            t_items,
+            sections,
+            max_tokens=effective_target,
+            overflow_msg="- *... and {n} more task item(s)*",
+        )
+        if t_section:
+            sections.append(t_section)
 
     # 5. State Health & Governance Warnings (⚠️ Attention Required)
     warnings: list[str] = []
     for t in in_progress_tasks:
         if not t.get("assigned_to"):
             warnings.append(f"Unowned active task: `{t['id']}` has no assigned owner.")
-    
+
     for t in completed_tasks:
         if not t.get("notes") or not t["notes"].strip():
             warnings.append(f"Unverified completion: `{t['id']}` completed without validation notes.")
@@ -151,34 +227,47 @@ def compile_briefing_card(
     if not board.get("current_milestone"):
         warnings.append("No active milestone defined on project board ('current_milestone').")
 
-    if warnings:
-        w_lines = ["### ⚠️ Attention Required"]
-        for w in warnings[:3]:
-            w_lines.append(f"- {w}")
-        if len(warnings) > 3:
-            w_lines.append(f"- *... and {len(warnings) - 3} additional warning(s)*")
-        sections.append("\n".join(w_lines))
+    stale_turns = get_staleness_metrics(db_path=db_path)
+    if stale_turns >= 6:
+        warnings.append(
+            f"Possible state drift: {stale_turns} conversation turns recorded after the last board/ADR/task update."
+        )
 
-    # Preliminary card text before ambient turns
+    if warnings and effective_target > 50:
+        w_section = _fit_section_lines(
+            "### ⚠️ Attention Required",
+            [f"- {w}" for w in warnings],
+            sections,
+            max_tokens=effective_target,
+            overflow_msg="- *... and {n} additional warning(s)*",
+        )
+        if w_section:
+            sections.append(w_section)
+
     card_text = "\n\n".join(sections)
     current_tokens = count_tokens(card_text)
 
-    # 6. Ambient Recent Turns (Tier 4 Snippets - budget permitting)
-    if current_tokens < target_tokens and max_turns > 0:
+    # 6. Ambient Recent Turns (Tier 4 Snippets - strict budget permitting)
+    if current_tokens < effective_target and max_turns > 0:
         recent_turns = get_recent_turns(limit=max_turns, db_path=db_path)
         if recent_turns:
-            turn_lines: list[str] = ["### 🔄 Recent Activity"]
+            turn_items: list[str] = []
             for turn in recent_turns:
                 source = turn.get("source", "agent")
                 role = turn.get("role", "message")
                 content = turn.get("content", "").replace("\n", " ").strip()
                 if len(content) > 120:
                     content = content[:117] + "..."
-                turn_lines.append(f"- **{source}** ({role}): {content}")
-            
-            candidate_card = card_text + "\n\n" + "\n".join(turn_lines)
-            if count_tokens(candidate_card) <= target_tokens + 50:
-                card_text = candidate_card
+                turn_items.append(f"- **{source}** ({role}): {content}")
+
+            r_section = _fit_section_lines(
+                "### 🔄 Recent Activity",
+                turn_items,
+                sections,
+                max_tokens=effective_target,
+            )
+            if r_section:
+                card_text = f"{card_text}\n\n{r_section}"
 
     return card_text
 
@@ -224,7 +313,7 @@ def get_project_summary(db_path: Path | None = None) -> dict[str, Any]:
 def sync_and_compile(
     project_cwd: Path | str | None = None,
     db_path: Path | None = None,
-    target_tokens: int = 450,
+    target_tokens: int | None = None,
 ) -> str:
     """
     Synchronizes fresh turns from local client transcripts (Antigravity & Codex)
@@ -248,3 +337,62 @@ def export_project_state_md(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(card, encoding="utf-8")
     return output_path
+
+
+def export_decisions_md(
+    output_path: Path | None = None,
+    db_path: Path | None = None,
+) -> Path:
+    """
+    Deterministically exports the Tier 2 ADR ledger to Markdown (default: `<db_dir>/DECISIONS.md`)
+    for Git tracking and PR diffs without non-deterministic timestamps.
+    """
+    target_db = db_path or resolve_db_path()
+    target_out = output_path or (target_db.parent / "DECISIONS.md")
+
+    decisions = get_decisions(
+        limit=10000,
+        status=None,
+        newest_first=False,
+        pinned_first=True,
+        db_path=target_db,
+    )
+
+    lines: list[str] = [
+        "# Architectural Decision Records (DECISIONS)",
+        "",
+        "<!-- Auto-generated by Project-M from local SQLite ledger. Do not edit manually. -->",
+        "",
+    ]
+
+    if not decisions:
+        lines.append("*No architectural decisions recorded yet.*")
+    else:
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for d in decisions:
+            status = str(d.get("status", "accepted")).lower()
+            grouped.setdefault(status, []).append(d)
+
+        ordered_statuses = ["accepted", "proposed", "superseded", "rejected"]
+        for extra in sorted(grouped.keys()):
+            if extra not in ordered_statuses:
+                ordered_statuses.append(extra)
+
+        for status in ordered_statuses:
+            items = grouped.get(status)
+            if not items:
+                continue
+            lines.append(f"## {status.title()}")
+            lines.append("")
+            for d in items:
+                pin_badge = " `[PINNED]`" if d.get("pinned") else ""
+                decided_by = d.get("decided_by", "unknown")
+                created_at = str(d.get("created_at", ""))[:10]
+                lines.append(f"### [{d['id']}] {d['title']}{pin_badge}")
+                lines.append(f"- **Decided by**: `{decided_by}` | **Date**: {created_at}")
+                lines.append(f"- **Rationale**: {d['rationale']}")
+                lines.append("")
+
+    target_out.parent.mkdir(parents=True, exist_ok=True)
+    target_out.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    return target_out

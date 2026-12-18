@@ -12,8 +12,9 @@ from project_m.setup import configure_codex, configure_json_client, run_setup
 
 
 @pytest.fixture
-def runner() -> CliRunner:
-    """Fixture providing Click's CLI test runner."""
+def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CliRunner:
+    """Fixture providing Click's CLI test runner in an isolated temp workspace."""
+    monkeypatch.chdir(tmp_path)
     return CliRunner()
 
 
@@ -49,21 +50,49 @@ def test_cli_default_invocation_launches_shell(runner: CliRunner):
     assert "Goodbye!" in result.output
 
 
-def test_cli_shell_command(runner: CliRunner):
-    """Verifies project-m shell with task and decision commands."""
+def test_cli_shell_command(runner: CliRunner, tmp_path: Path):
+    """Verifies project-m shell with task, decision, pin, and auto-export commands."""
     commands = (
         "/task test-t1 in_progress @claude 'Testing shell'\n"
-        "/decide ADR-T1 'Test Decision' 'Test Rationale'\n"
+        "/decide ADR-T1 'Test Decision' 'Test Rationale' --pin\n"
         "/tasks\n"
         "/decisions\n"
+        "/unpin ADR-T1\n"
+        "/pin ADR-T1\n"
         "/exit\n"
     )
     result = runner.invoke(main, ["shell"], input=commands)
     assert result.exit_code == 0
     assert "Updated task test-t1" in result.output
     assert "Recorded decision" in result.output
+    assert "[PINNED]" in result.output
+    assert "Unpinned decision" in result.output
+    assert "Pinned decision" in result.output
     assert "test-t1" in result.output
     assert "ADR-T1" in result.output
+    decisions_md = tmp_path / ".project-m" / "DECISIONS.md"
+    assert decisions_md.exists()
+    assert "`[PINNED]`" in decisions_md.read_text(encoding="utf-8")
+
+
+def test_cli_shell_unpin_syncs_decisions_md_and_missing_pin(runner: CliRunner, tmp_path: Path):
+    """Verifies /unpin updates DECISIONS.md and missing /pin IDs report cleanly."""
+    commands = (
+        "/decide ADR-UNPIN 'Temp Core' 'Rationale text' --pin\n"
+        "/unpin ADR-UNPIN\n"
+        "/pin ADR-DOES-NOT-EXIST\n"
+        "/exit\n"
+    )
+    result = runner.invoke(main, ["shell"], input=commands)
+    assert result.exit_code == 0
+    assert "Unpinned decision [ADR-UNPIN]" in result.output
+    assert "Decision 'ADR-DOES-NOT-EXIST' not found." in result.output
+
+    decisions_md = tmp_path / ".project-m" / "DECISIONS.md"
+    assert decisions_md.exists()
+    md_text = decisions_md.read_text(encoding="utf-8")
+    assert "### [ADR-UNPIN] Temp Core" in md_text
+    assert "`[PINNED]`" not in md_text
 
 
 def test_cli_version(runner: CliRunner):
@@ -71,7 +100,7 @@ def test_cli_version(runner: CliRunner):
     result = runner.invoke(main, ["--version"])
     assert result.exit_code == 0
     assert "project-m" in result.output
-    assert "0.1.2" in result.output
+    assert "0.2.0" in result.output
 
 
 def test_cli_board(runner: CliRunner):

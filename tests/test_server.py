@@ -28,6 +28,7 @@ async def test_server_tool_registration(test_db: Path):
         "get_project_board",
         "get_project_summary",
         "record_decision",
+        "list_decisions",
         "publish_context",
         "update_task",
         "get_task_history",
@@ -36,7 +37,7 @@ async def test_server_tool_registration(test_db: Path):
         "search_historical_context",
     }
     assert expected_tools.issubset(tool_names)
-    assert len(tools) == 9
+    assert len(tools) == 10
 
 
 @pytest.mark.asyncio
@@ -336,3 +337,152 @@ async def test_sequential_handoff_and_task_history_tool(test_db: Path):
     assert events[1]["notes"] == "Designed token schema"
     assert events[2]["notes"] == "Handoff: write pytest suite"
     assert events[3]["notes"] == "12/12 tests passed"
+
+
+@pytest.mark.asyncio
+async def test_record_decision_pinned_exports_md_and_list_decisions(test_db: Path):
+    """Verifies record_decision(pinned=True), auto-export of DECISIONS.md, and list_decisions tool."""
+    server = create_server(db_path=test_db)
+
+    r1 = await server.call_tool(
+        "record_decision",
+        {
+            "decision_id": "ADR-001",
+            "title": "Use SQLite WAL",
+            "rationale": "Concurrent multi-agent reads",
+            "decided_by": "claude",
+            "pinned": True,
+        },
+    )
+    assert r1.is_error is False
+    assert "[PINNED]" in r1.content[0].text
+
+    # Editing without passing pinned preserves pinned=1
+    await server.call_tool(
+        "record_decision",
+        {
+            "decision_id": "ADR-001",
+            "title": "Use SQLite WAL",
+            "rationale": "Concurrent multi-agent reads + busy_timeout",
+            "decided_by": "claude",
+        },
+    )
+    await server.call_tool(
+        "record_decision",
+        {
+            "decision_id": "ADR-002",
+            "title": "Use FastMCP",
+            "rationale": "Stdio JSON-RPC 2.0",
+            "decided_by": "antigravity",
+        },
+    )
+
+    decisions_md = test_db.parent / "DECISIONS.md"
+    assert decisions_md.exists()
+    md_text = decisions_md.read_text(encoding="utf-8")
+    assert "### [ADR-001] Use SQLite WAL `[PINNED]`" in md_text
+    assert "### [ADR-002] Use FastMCP" in md_text
+
+    listed = await server.call_tool("list_decisions", {"status": "accepted", "limit": 10})
+    assert listed.is_error is False
+    rows = listed.structured_content["result"]
+    assert len(rows) == 2
+    assert rows[0]["id"] == "ADR-001"
+    assert rows[0]["pinned"] == 1
+
+
+@pytest.mark.asyncio
+async def test_list_decisions_filtering_and_progressive_disclosure_e2e(test_db: Path):
+    """Tests empty status filter, all-status listing, and Tier 1 overflow -> list_decisions drilldown."""
+    server = create_server(db_path=test_db)
+
+    empty_prop = await server.call_tool("list_decisions", {"status": "proposed"})
+    assert empty_prop.is_error is False
+    assert "No decisions found (status='proposed')." in empty_prop.content[0].text
+
+    await server.call_tool("publish_context", {"key": "current_milestone", "value": "M-ADR"})
+    await server.call_tool(
+        "record_decision",
+        {
+            "decision_id": "ADR-CORE",
+            "title": "Zero Cloud Lock-in",
+            "rationale": "Local SQLite WAL only",
+            "decided_by": "human",
+            "pinned": True,
+        },
+    )
+    for i in range(1, 9):
+        await server.call_tool(
+            "record_decision",
+            {
+                "decision_id": f"ADR-T{i}",
+                "title": f"Tactical Rule {i}",
+                "rationale": f"Detail #{i}",
+                "decided_by": "claude",
+            },
+        )
+    await server.call_tool(
+        "record_decision",
+        {
+            "decision_id": "ADR-PROP",
+            "title": "Future Option",
+            "rationale": "Consider later",
+            "status": "proposed",
+            "decided_by": "codex",
+        },
+    )
+
+    board_res = await server.call_tool("get_project_board", {"target_tokens": 450})
+    board_text = board_res.content[0].text
+    assert "[ADR-CORE]" in board_text
+    assert "[PINNED]" in board_text
+    assert "call list_decisions()" in board_text
+    assert "[ADR-PROP]" not in board_text
+
+    all_res = await server.call_tool("list_decisions", {"status": None, "limit": 20})
+    all_rows = all_res.structured_content["result"]
+    assert len(all_rows) == 10
+    assert all_rows[0]["id"] == "ADR-CORE"
+
+
+@pytest.mark.asyncio
+async def test_update_task_missing_with_stale_expected_version_and_explicit_unpin(test_db: Path):
+    """Covers conflict on missing task + nonzero expected_version, and explicit unpin via record_decision."""
+    server = create_server(db_path=test_db)
+
+    res = await server.call_tool(
+        "update_task",
+        {
+            "task_id": "task-ghost",
+            "status": "in_progress",
+            "assigned_to": "codex",
+            "expected_version": 3,
+        },
+    )
+    assert res.is_error is False
+    assert "CONFLICT: Task [task-ghost] was NOT updated" in res.content[0].text
+    assert "does not exist" in res.content[0].text
+
+    await server.call_tool(
+        "record_decision",
+        {
+            "decision_id": "ADR-PIN-EDGE",
+            "title": "Toggle Pin",
+            "rationale": "Initial pinned rule",
+            "pinned": True,
+        },
+    )
+    assert "`[PINNED]`" in (test_db.parent / "DECISIONS.md").read_text(encoding="utf-8")
+
+    await server.call_tool(
+        "record_decision",
+        {
+            "decision_id": "ADR-PIN-EDGE",
+            "title": "Toggle Pin",
+            "rationale": "Explicitly unpinned rule",
+            "pinned": False,
+        },
+    )
+    md_after = (test_db.parent / "DECISIONS.md").read_text(encoding="utf-8")
+    assert "### [ADR-PIN-EDGE] Toggle Pin\n" in md_after
+    assert "`[PINNED]`" not in md_after

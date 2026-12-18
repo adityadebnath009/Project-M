@@ -97,11 +97,14 @@ Prevent context fragmentation and architectural flip-flops across sessions. When
   "title": "Use SQLite Write-Ahead Logging (WAL) Mode for Multi-Process Access",
   "rationale": "Allows concurrent read-only queries from multiple AI clients without blocking writer processes or requiring server daemons.",
   "decided_by": "claude",
-  "status": "accepted"
+  "status": "accepted",
+  "pinned": true
 }
 ```
 
 #### Rules for ADRs:
+- **Pin Core Invariants**: Pass `"pinned": true` for foundational architectural rules (database, auth, API contracts, security invariants) so they stay visible on Tier 1 even as the ADR ledger grows.
+- **On-Demand Tier 2 Lookup**: When Tier 1 shows `*... and N more accepted ADR(s) in Tier 2*`, call `list_decisions(status="accepted")` before changing core architecture.
 - **Immutable by Default**: Do not overwrite or delete an accepted ADR.
 - **Superseding**: To alter an existing decision, record a new ADR explicitly referencing the superseded ID (e.g. `Supersedes ADR-002: migrated from REST to JSON-RPC`).
 

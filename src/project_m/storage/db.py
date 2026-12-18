@@ -66,6 +66,17 @@ def init_db(db_path: Path | None = None) -> None:
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(tasks);").fetchall()
             }
+            decision_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(decisions);").fetchall()
+            }
+            if "pinned" not in decision_cols:
+                conn.execute(
+                    "ALTER TABLE decisions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_decisions_status_pinned ON decisions(status, pinned DESC, created_at DESC);"
+            )
             if "version" not in cols:
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 1;"
@@ -114,30 +125,85 @@ def add_decision(
     title: str,
     rationale: str,
     decided_by: str,
+  
     status: str = "accepted",
+    pinned: bool | None = None,
     db_path: Path | None = None,
 ) -> None:
     """Records an architectural decision using an atomic upsert."""
     init_db(db_path)
     conn = get_connection(db_path)
-    query = """
-    INSERT INTO decisions (id, title, rationale, status, decided_by, created_at)
-    VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    pin_Val = 1 if pinned else 0
+    pin_update = "pinned = excluded.pinned," if pinned is not None else ""
+    query = f"""
+    INSERT INTO decisions (id, title, rationale, status, decided_by, pinned, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         rationale = excluded.rationale,
         decided_by = excluded.decided_by,
+        {pin_update}
         status = excluded.status;
     """
     with conn:
-        conn.execute(query, (decision_id, title, rationale, status, decided_by))
+        conn.execute(query, (decision_id, title, rationale, status, decided_by, pin_Val))
     conn.close()
+
+def pin_decision(
+        decision_id: str,
+        pinned: bool = True,
+        db_path: Path | None = None,
+) -> bool:
+
+    """Pins or unpins an existing ADR. Returns True if found and updated."""
+    init_db(db_path)
+    conn = get_connection(db_path)
+
+    try:
+        with conn:
+            cur = conn.execute(
+                "UPDATE decisions SET pinned = ? WHERE id=?;",
+                (1 if pinned else 0, decision_id),
+            )
+
+            return cur.rowcount > 0
+
+    finally:
+        conn.close()
+
+
+def count_decisions(
+        status: str | None = None,
+        db_path: Path | None = None
+) -> int:
+    """Counts decisions, optionally filtered by status"""
+    init_db(db_path)
+    conn = get_connection(db_path)
+
+    try:
+       
+            if status:
+
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM decisions WHERE status=?;", (status,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM decisions"
+                ).fetchone()
+            return int(row[0]) if row else 0
+
+
+    
+    finally:
+        conn.close()
 
 
 def get_decisions(
     limit: int = 10, 
     status:str | None = None,
     newest_first: bool = False,
+    pinned_first: bool = False,
     db_path: Path | None = None
 ) -> list[dict[str, Any]]:
 
@@ -153,16 +219,50 @@ def get_decisions(
 
     order = "DESC" if newest_first else "ASC"
 
+    order_by = (
+        f"pinned DESC, created_at {order}, id {order}"
+        if pinned_first
+        else f"created_at {order}, id {order}"
+    )
+
     if status:
-        query = f" SELECT * FROM decisions WHERE status = ? ORDER BY created_at {order}, id {order} LIMIT ?;"
+        query = f" SELECT * FROM decisions WHERE status = ? ORDER BY {order_by} LIMIT ?;"
         rows = conn.execute(query, (status, limit)).fetchall()
     else:
-        query = f"SELECT * FROM decisions ORDER BY created_at {order}, id {order} LIMIT ?;"
+        query = f"SELECT * FROM decisions ORDER BY {order_by} LIMIT ?;"
         rows = conn.execute(query, (limit,)).fetchall()
 
     conn.close()
     return [dict(r) for r in rows]
 
+
+def get_staleness_metrics(db_path: Path | None = None) -> int:
+    """Counts conversation turns ingested after the latest board, decision, or task update."""
+    init_db(db_path)
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT MAX(ts) AS last_ts FROM (
+                SELECT MAX(updated_at) AS ts FROM project_board
+                UNION ALL
+                SELECT MAX(created_at) AS ts FROM decisions
+                UNION ALL
+                SELECT MAX(updated_at) AS ts FROM tasks
+            );
+            """
+        ).fetchone()
+        last_ts = row["last_ts"] if row else None
+        if not last_ts:
+            cnt = conn.execute("SELECT COUNT(*) FROM conversation_turns;").fetchone()
+        else:
+            cnt = conn.execute(
+                "SELECT COUNT(*) FROM conversation_turns WHERE created_at > ?;",
+                (last_ts,),
+            ).fetchone()
+        return int(cnt[0]) if cnt else 0
+    finally:
+        conn.close()
 
 # --- Tasks Operations ---
 
@@ -616,10 +716,11 @@ def search_transcripts(
     Sub-3ms lexical search using SQLite FTS5 with Porter stemming and BM25 ranking.
     Searches across turns from Antigravity, Codex, and Claude Code.
     """
-    # Sanitize query: replace punctuation with spaces to prevent FTS5 syntax errors
-    safe_query = re.sub(r"[^\w\s]", " ", query).strip()
-    if not safe_query:
+    # Sanitize query: strip punctuation and quote tokens so FTS5 keywords (AND/OR/NOT/NEAR) never cause syntax errors
+    tokens = re.sub(r"[^\w\s]", " ", query).split()
+    if not tokens:
         return []
+    safe_query = " ".join(f'"{tok}"' for tok in tokens)
 
     init_db(db_path)
     conn = get_connection(db_path)

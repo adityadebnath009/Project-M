@@ -41,7 +41,7 @@ Deterministic 4-tier context compilation. Sub-2ms latency. Zero cloud dependenci
 ```bash
 pip install mcp-project-m   # Install from PyPI (or: uv tool install mcp-project-m)
 project-m board             # Compile & render your Living State Card
-# → ◆ PROJECT-M v0.1.2 • Living State Card ● TIER 1 ACTIVE [49/450 tokens]
+# → ◆ PROJECT-M v0.2.0 • Living State Card ● TIER 1 ACTIVE [49/450 tokens]
 ```
 
 Run `project-m setup all` to auto-link **Claude Desktop**, **Antigravity**, and **Codex**, or `project-m` to open the interactive REPL. See [Full Setup](#-full-setup) for zero-install (`uvx`) and source options.

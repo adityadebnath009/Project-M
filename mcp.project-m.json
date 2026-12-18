@@ -43,6 +43,10 @@
       "state": "inherit"
     },
     {
+      "name": "list_decisions",
+      "state": "inherit"
+    },
+    {
       "name": "get_project_summary",
       "state": "inherit"
     },

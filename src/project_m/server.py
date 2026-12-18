@@ -4,12 +4,11 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from project_m.blackboard import get_project_summary as fetch_project_summary
-from project_m.blackboard import sync_and_compile
+from project_m.blackboard import sync_and_compile, export_decisions_md
 from project_m.storage.db import (
     add_decision,
-    add_task,
+    get_decisions,
     get_recent_turns,
-    get_tasks,
     mutate_task_cas,
     search_transcripts,
     set_board_value,
@@ -61,6 +60,7 @@ def create_server(db_path: Path | None = None,
         rationale: str,
         decided_by: str = "agent",
         status: str = "accepted",
+        pinned: bool | None = None,
     ) -> str:
         """
         Records or updates an Architectural Decision Record (ADR) in Tier 2.
@@ -85,6 +85,7 @@ def create_server(db_path: Path | None = None,
             rationale: Verbatim technical justification, constraints, and parameters.
             decided_by: Name or identity of the decider (e.g., 'claude', 'codex', 'human').
             status: Decision status ('accepted', 'proposed', 'superseded', 'rejected').
+            pinned: Set True for foundational invariants that must stay visible on Tier 1.
 
         Returns:
             str: Confirmation message with the recorded decision ID and status.
@@ -95,9 +96,12 @@ def create_server(db_path: Path | None = None,
             rationale=rationale,
             decided_by=decided_by,
             status=status,
+            pinned=pinned,
             db_path=db_path,
         )
-        return f"Successfully recorded decision [{decision_id}]: '{title}' with status '{status}'."
+        export_decisions_md(db_path=db_path)
+        pin_note = " [PINNED]" if pinned else ""
+        return f"Successfully recorded decision [{decision_id}]: '{title}' with status '{status}'{pin_note}."
 
     @app.tool()
     def publish_context(
@@ -335,7 +339,33 @@ def create_server(db_path: Path | None = None,
                 f"   Excerpt: {content}\n"
             )
         return "\n".join(lines)
-    
+
+    @app.tool()
+    def list_decisions(
+        status: str | None = "accepted",
+        limit: int = 20,
+    ) -> list[dict[str, Any]] | str:
+        """
+        Lists Tier 2 Architectural Decision Records (ADRs) on demand.
+
+        Call this whenever the Tier 1 Living State Card indicates omitted ADRs
+        ('... and N more accepted ADR(s) in Tier 2') or when auditing past decisions.
+
+        Args:
+            status: Optional filter ('accepted', 'proposed', 'superseded', 'rejected', or None for all).
+            limit: Maximum number of decisions to return (default: 20).
+        """
+        decisions = get_decisions(
+            limit=limit,
+            status=status,
+            newest_first=True,
+            pinned_first=True,
+            db_path=db_path,
+        )
+        if not decisions:
+            return f"No decisions found (status={status!r})."
+        return decisions
+
     return app
 
     
