@@ -1,0 +1,170 @@
+---
+title: "Architecture"
+description: "4-tier memory hierarchy, Mermaid data flow, cl100k_base token-budget compilation algorithm, health/drift checks, CAS concurrency, and stdio isolation."
+icon: "diagram-project"
+---
+
+Project-M is a local-first context engine that sits beside AI coding clients as a **stdio MCP server**. It combines three passive transcript harvesters, a single-file SQLite WAL database with FTS5 indexing, and a deterministic context compiler that emits token-bounded Markdown state cards.
+
+## High-Level System Architecture
+
+```mermaid
+flowchart TD
+    subgraph Clients ["AI Clients"]
+        AG["Google Antigravity"]
+        CC["Claude Code CLI / Claude Desktop"]
+        CX["OpenAI Codex"]
+    end
+
+    subgraph Adapters ["Ambient Harvesters (src/project_m/adapters/)"]
+        H1["antigravity.py<br/>transcript.jsonl reader"]
+        H2["claude_code.py<br/>projects/*.jsonl reader"]
+        H3["codex.py<br/>state_5.sqlite (?mode=ro) + rollout.jsonl"]
+    end
+
+    subgraph Core ["Project-M Core"]
+        SRV["server.py<br/>MCPServer('project_m') — 10 Tools"]
+        BB["blackboard.py<br/>4-Tier State Compiler (cl100k_base)"]
+        DB[("storage/db.py + schema.sql<br/>SQLite WAL + FTS5")]
+        EXP[".project-m/DECISIONS.md<br/>PROJECT_STATE.md"]
+    end
+
+    AG -. transcript.jsonl .-> H1
+    CC -. session.jsonl .-> H2
+    CX -. state_5.sqlite + rollout.jsonl .-> H3
+
+    H1 -->|INSERT OR IGNORE| DB
+    H2 -->|INSERT OR IGNORE| DB
+    H3 -->|INSERT OR IGNORE| DB
+
+    BB -->|triggers sync| H1
+    BB -->|triggers sync| H2
+    BB -->|triggers sync| H3
+    BB <--> DB
+    BB -->|deterministic export| EXP
+
+    SRV <--> BB
+    SRV <--> DB
+
+    AG <==>|JSON-RPC 2.0 over stdio| SRV
+    CC <==>|JSON-RPC 2.0 over stdio| SRV
+    CX <==>|JSON-RPC 2.0 over stdio| SRV
+```
+
+## Module Responsibilities
+
+| Module | File | Role |
+| :--- | :--- | :--- |
+| MCP Server | `src/project_m/server.py` | Registers the 10 MCP tools on `MCPServer("project_m")` and exposes `create_server(db_path, project_cwd)` for test isolation. |
+| State Compiler | `src/project_m/blackboard.py` | Counts tokens via `tiktoken` (`cl100k_base`), runs all 3 harvesters, compiles Tier 1 briefing cards, builds health summaries, and exports Markdown (`PROJECT_STATE.md` / `DECISIONS.md`). |
+| Storage Layer | `src/project_m/storage/db.py` | Manages SQLite connections (WAL mode, busy timeout), schema initialization & legacy migrations, CAS task mutations, ADR queries, and sanitized FTS5 search. |
+| Schema | `src/project_m/storage/schema.sql` | Defines the 5 relational tables, indexes, `conversation_turns_fts` virtual table, and `AFTER INSERT` / `AFTER DELETE` triggers. |
+| Adapters | `src/project_m/adapters/` | Client-specific parsers that normalize local transcript logs into deduplicated `conversation_turns` rows. |
+| CLI | `src/project_m/cli.py` | Click CLI (`run`, `board`, `status`, `fetch`, `export`, `setup`, `shell`). Routes startup banners to `stderr` during `run`. |
+| REPL Shell | `src/project_m/shell.py` | Interactive terminal UI with readline tab-completion and slash commands (`/board`, `/tasks`, `/decide`, `/pin`, etc.). |
+| Auto-Installer | `src/project_m/setup.py` | Backs up and patches client MCP configs (JSON for Claude/Antigravity, TOML for Codex) and installs `SKILL.md`. |
+
+## The 4-Tier Memory Hierarchy
+
+| Tier | Name | Storage Backing | Budget / Scope | Retrieval Path |
+| :--- | :--- | :--- | :--- | :--- |
+| **Tier 1** | Living State Card | Compiled dynamically from Tiers 2–4 + `project_board` | Default `450` tokens (`cl100k_base`, overridable) | `get_project_board()`, `project-m board` |
+| **Tier 2** | ADR Ledger | `decisions` table + auto-exported `DECISIONS.md` | Up to 5 accepted shown on Tier 1; full ledger on demand | `record_decision()`, `list_decisions()` |
+| **Tier 3** | Task Baton Graph | `tasks` + append-only `task_events` tables | Active tasks on Tier 1; full event history on demand | `update_task()`, `get_task_history()` |
+| **Tier 4** | Cold Turn Storage | `conversation_turns` + `conversation_turns_fts` (FTS5) | Unbounded; raw content capped at 2,000 chars on Antigravity/Claude Code harvest | `search_historical_context()`, `get_recent_context()`, `get_turn()` |
+
+### Why Tiered Progressive Disclosure?
+
+Instead of dumping full session transcripts into every prompt, agents always start with the bounded Tier 1 card. Overflow pointers (such as `... and N more accepted ADR(s) in Tier 2 — call list_decisions()`) tell the agent exactly when deeper state exists without silently dropping pinned architectural rules.
+
+## Tier 1 Compilation Algorithm (`compile_briefing_card`)
+
+Implemented in `src/project_m/blackboard.py`.
+
+### Token Counting
+
+- Uses `tiktoken.get_encoding("cl100k_base")`, cached once per process via `@functools.lru_cache(maxsize=1)`.
+- If tokenizer initialization raises any exception, falls back to `max(1, int(len(text) / 3.8))`.
+
+### Effective Budget Resolution
+
+1. Explicit `target_tokens` argument if not `None`.
+2. Otherwise, `project_board["target_tokens"]` if present and parses to an integer `> 0`.
+3. Otherwise, `450`.
+
+### Section Ordering & Headroom Reservation
+
+`_fit_section_lines()` appends lines greedily while keeping the **entire accumulated card plus any overflow footer** within the section's token cap.
+
+| Order | Section Header | Source | Cap & Reservation Rules |
+| :---: | :--- | :--- | :--- |
+| 1 | `# Project-M: Living Project Board` + `**Goal**: ...` | `project_board['goal']` | Always included (default placeholder text if unset). |
+| 2 | `### 🔒 Binding Constraints` | `project_board['constraints']` | Split on `\n`; prefixes non-bullet lines with `- `. Reserves `90` tokens if accepted ADRs exist **+** `90` tokens if any tasks exist. |
+| 3 | `### 🏛️ Active Decisions (Accepted)` | `decisions` (`status='accepted'`, `pinned DESC, created_at DESC, id DESC`, `limit=5`) | Adds `` `[PINNED]` `` badge when `pinned` is truthy. Truncates rationale to `100` chars (`rationale[:97] + "..."`). Reserves `90` tokens if any tasks exist. Overflow message reports `total_accepted - len(kept)`. |
+| 4 | `### 📋 Active Tasks` | `tasks` grouped as `in_progress`, `pending`, and summary line `*Completed (N tasks)*` | Includes `[vN]` version and `@owner` (`@UNASSIGNED` if missing on active tasks). Uses full `effective_target`. |
+| 5 | `### ⚠️ Attention Required` | Computed health & drift checks | Only rendered if `warnings` is non-empty **and** `effective_target > 50`. Uses full `effective_target`. |
+| 6 | `### 🔄 Recent Activity` | Latest `max_turns=2` rows from `conversation_turns` | Only rendered if `current_tokens < effective_target` and `max_turns > 0`. Truncates content to `120` chars (`content[:117] + "..."`). |
+
+<Note>
+  `sync_and_compile()` always runs `harvest_antigravity()`, `harvest_claude_code()`, and `harvest_codex()` before calling `compile_briefing_card()`. By contrast, `project-m board` and `export_project_state_md()` call `compile_briefing_card()` directly against the existing database without triggering a harvest.
+</Note>
+
+## Health Diagnostics & Drift Warnings
+
+Two functions compute warnings with slightly different rules:
+
+| Warning Condition | `compile_briefing_card()` | `get_project_summary()` |
+| :--- | :---: | :---: |
+| `in_progress` task missing `assigned_to` | Yes | Yes (sets `is_healthy = False`) |
+| `completed` task missing non-empty `notes` | Yes | Yes (sets `is_healthy = False`) |
+| Missing `project_board['current_milestone']` | Yes | Yes (does **not** flip `is_healthy`) |
+| `stale_turns >= 6` (turns recorded after latest board/ADR/task timestamp) | Yes | No |
+
+Additionally, `get_project_summary()` queries `get_decisions(limit=100)` across **all statuses** and `get_recent_turns(limit=1000)`, so `total_decisions` is capped at 100 and `total_turns` at 1,000.
+
+## Multi-Agent Concurrency & CAS Baton Guard
+
+Because multiple AI clients may invoke `update_task()` concurrently against the same SQLite file, mutations run inside a `BEGIN IMMEDIATE` write transaction with optimistic version checking (`mutate_task_cas()` in `src/project_m/storage/db.py`).
+
+```mermaid
+sequenceDiagram
+    participant C as @claude
+    participant X as @codex
+    participant S as MCP Server (server.py)
+    participant DB as SQLite WAL (state.db)
+
+    C->>S: update_task("auth-1", "in_progress", assigned_to="claude")
+    S->>DB: BEGIN IMMEDIATE -> INSERT version=1 + task_events('claimed')
+    DB-->>S: COMMIT (v1, @claude)
+    S-->>C: Successfully updated task [auth-1] (Status: in_progress, Owner: @claude, Version: v1)
+
+    X->>S: update_task("auth-1", "in_progress", assigned_to="codex")
+    S->>DB: BEGIN IMMEDIATE -> detects in_progress owned by @claude (v1)
+    DB-->>S: ROLLBACK (no overwrite)
+    S-->>X: CONFLICT: Task [auth-1] was NOT updated (pass expected_version=1 for intentional handoff)
+
+    X->>S: get_task_history("auth-1")
+    S-->>X: [v1 claimed by @claude ...]
+    X->>S: update_task("auth-1", "in_progress", assigned_to="codex", expected_version=1)
+    S->>DB: BEGIN IMMEDIATE -> UPDATE WHERE id='auth-1' AND version=1 -> v2 + task_events('handed_off')
+    DB-->>S: COMMIT (v2, @codex)
+    S-->>X: Successfully updated task [auth-1] (Status: in_progress, Owner: @codex, Version: v2)
+```
+
+Transient `locked`/`busy` `sqlite3.OperationalError`s retry up to **3 attempts** with `0.02s * (attempt + 1)` backoff before returning a `conflict: True` payload (`"Database busy; please retry."`).
+
+## Stdio Transport Isolation
+
+MCP uses `stdout` exclusively for JSON-RPC 2.0 framing. Project-M preserves stream integrity in `src/project_m/cli.py`:
+
+- `run` prints its Rich branded startup banner to `err_console = Console(stderr=True)`.
+- `server.run()` (from `mcp.server.mcpserver.MCPServer`) owns `stdin`/`stdout`.
+- No tool prints to `stdout`.
+
+## Deterministic Git-Tracked Export
+
+Every call to `record_decision()` (and `/decide`, `/pin`, `/unpin` in the REPL) calls `export_decisions_md()`, which deterministically writes `<db_dir>/DECISIONS.md` (by default `.project-m/DECISIONS.md`):
+
+- Groups decisions in order: `accepted`, `proposed`, `superseded`, `rejected`, then any custom status alphabetically.
+- Within each group, orders `pinned DESC, created_at ASC, id ASC`.
+- Omits volatile wall-clock generation timestamps so Git diffs change only when ADR content changes.

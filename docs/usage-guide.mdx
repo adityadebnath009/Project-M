@@ -1,0 +1,145 @@
+---
+title: "Your First 5 Minutes"
+description: "Learn how to use Project-M day-to-day using plain-English prompts or the terminal REPL — no technical jargon required."
+icon: "play"
+---
+
+Once Project-M is connected ([Setup From Zero](/quickstart)), you can use it in two ways:
+
+1. **By talking to your AI assistant normally** (the most common way).
+2. **From the terminal** using the interactive `project-m` shell (great for checking progress or editing tasks yourself).
+
+---
+
+## How to Think About Project-M
+
+Imagine a **shared whiteboard** sitting on your desk next to your computer:
+
+- **The Board** holds your project's current **goal**, **rules** you never want broken, and **current milestone**.
+- **The Decision Log** records important choices you made (like *"Use PostgreSQL instead of MongoDB"*), so a different AI app doesn't undo your choice tomorrow.
+- **The Task List** tracks who is working on what (`@claude`, `@codex`, `@antigravity`, or you). It acts like a **relay baton**: if one AI is working on a task, another AI is blocked from accidentally overwriting it.
+- **The History Archive** silently indexes your past local chats so any AI can search and recall earlier details without you copy-pasting old conversations.
+
+Everything stays **100% on your own computer** in a single file: `.project-m/state.db`.
+
+---
+
+## Walkthrough: Using Project-M With Your AI Assistants
+
+### 1. Set Your Project Goal & Rules
+
+Open **Claude Desktop** (or Antigravity / Codex) and paste:
+
+```text
+Use Project-M to save this project setup:
+- goal: "Build a personal expense tracker web app"
+- current_milestone: "Phase 1: Login and CSV import"
+- constraints: "- Use TypeScript strict mode\n- Never commit API keys"
+```
+
+Your AI calls `publish_context` behind the scenes.
+
+### 2. Record an Important Decision
+
+Whenever you pick a library, database, or rule you want every AI to respect:
+
+```text
+Record a pinned Project-M decision:
+- ID: ADR-001
+- Title: "Use SQLite for local dev"
+- Rationale: "Zero setup required; keep schema compatible with Postgres."
+```
+
+Project-M saves this decision **and** automatically creates/updates `.project-m/DECISIONS.md` in your repo. Because it's **pinned**, it stays visible on the compact summary card every AI reads.
+
+### 3. Start a Task in One AI App
+
+```text
+Claim a new Project-M task called "login-form" as "claude" with title
+"Build login form UI" and status "in_progress".
+```
+
+Project-M records:
+- Owner: `@claude`
+- Version: `v1`
+- Status: `in_progress`
+
+### 4. Switch to Another AI App Without Losing Context
+
+Open **Google Antigravity** (or **OpenAI Codex**) in the same project and say:
+
+```text
+Check get_project_board first and summarize what we are building,
+what rules are pinned, and what task is currently in progress.
+```
+
+The second AI immediately sees the goal, rules, pinned decision (`ADR-001`), and that `@claude` owns `login-form [v1]`.
+
+- If the second AI accidentally tries to claim `login-form` without handing it off properly, Project-M replies with **`CONFLICT`** and refuses to overwrite `@claude`'s work.
+- When you *do* want to switch owners, ask:
+  ```text
+  Read the history for task "login-form", then intentionally hand it off
+  from claude to antigravity using expected_version=1.
+  ```
+  Version bumps to `v2`, and the full history is saved!
+
+### 5. Finish the Task (With Proof!)
+
+```text
+Mark task "login-form" as completed with notes: "Verified manually and 6/6 tests pass."
+```
+
+Always include short **notes** explaining how you verified the work. Completing a task with blank notes triggers a helpful *"Unverified completion"* reminder.
+
+### 6. Search Past Conversations
+
+Forgot why you chose a specific approach last week?
+
+```text
+Search my Project-M history for "CSV import format" and show the exact quote.
+```
+
+The AI uses `search_historical_context` (fast keyword search) and can inspect the full stored turn with `get_turn`.
+
+---
+
+## Walkthrough: Using the Terminal Shell (`project-m`)
+
+You can also inspect and edit the whiteboard directly from your terminal. Navigate into your project folder and type:
+
+```bash
+project-m
+```
+
+You'll see the orange banner and the `project-m ❯` prompt. Press **Tab** to autocomplete commands:
+
+| What you want to do | Type this |
+| :--- | :--- |
+| See the compact card that AIs read | `/board` |
+| See project health and warnings | `/status` |
+| List all tasks and who owns them | `/tasks` |
+| Add or update a task | `/task login-form in_progress @claude "Working on form"` |
+| List all saved decisions | `/decisions` |
+| Add a new decision and pin it | `/decide ADR-001 "Use SQLite" "Zero setup for local dev" accepted --pin` |
+| Pin or unpin an existing decision | `/pin ADR-001` or `/unpin ADR-001` |
+| Save the current board to a Markdown file | `/export PROJECT_STATE.md` |
+| Clear the screen | `/clear` |
+| Show all commands | `/help` |
+| Quit | `/exit` |
+
+<Tip>
+  You can also run quick one-liners without opening the shell: `project-m board`, `project-m status`, `project-m fetch`, or `project-m export`.
+</Tip>
+
+---
+
+## Understanding the Health Warnings
+
+When you run `project-m status` or read `get_project_board`, you might see a **⚠️ Attention Required** section. Nothing is broken — these are friendly reminders:
+
+| Warning Message | What It Means | How to Fix It |
+| :--- | :--- | :--- |
+| `Unowned active task: <id>` | A task is marked `in_progress`, but nobody is assigned to it. | Assign an owner (e.g. `/task <id> in_progress @claude` or ask your AI to set `assigned_to`). |
+| `Unverified completion: <id>` | A task was marked `completed` with empty `notes`. | Update the task with short proof notes (e.g. `"All 10 tests pass"`). |
+| `No active milestone defined` | You haven't set `current_milestone` yet. | Ask your AI to call `publish_context("current_milestone", "...")`. |
+| `Possible state drift: N conversation turns...` | You've had 6 or more AI chat turns since the last board/task/decision update. | Ask your AI to update any task status or save new decisions if anything changed. |

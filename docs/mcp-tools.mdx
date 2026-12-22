@@ -1,0 +1,440 @@
+---
+title: "MCP Tools Reference"
+description: "Exact signatures, parameters, defaults, return shapes, conflict handling, side effects, and JSON payloads for all 10 registered MCP tools."
+icon: "wrench"
+---
+
+All MCP tools are registered in `src/project_m/server.py` inside the `create_server()` factory on `MCPServer("project_m")` (from `mcp.server.mcpserver`).
+
+Project-M registers **10 tools** and **no MCP resources or prompts**.
+
+## Server Factory (`create_server`)
+
+```python
+from pathlib import Path
+from project_m.server import create_server, server, main
+
+def create_server(
+    db_path: Path | None = None,
+    project_cwd: Path | str | None = None,
+) -> MCPServer: ...
+```
+
+| Parameter | Type | Default | Purpose |
+| :--- | :--- | :--- | :--- |
+| `db_path` | `Path \| None` | `None` | Overrides SQLite database location (defaults to `<cwd>/.project-m/state.db`, fallback `~/.project-m/global.db`). Useful for tests and multi-repo daemons. |
+| `project_cwd` | `Path \| str \| None` | `None` | Overrides the project directory passed to `harvest_claude_code()` and `harvest_codex()` inside `get_project_board()`. |
+
+A default module-level instance is exported as `server = create_server()`. Running `main()` calls `server.run()` over `stdio`.
+
+## Tools Summary Matrix
+
+| Tool | Access | Tier | Side Effects |
+| :--- | :--- | :---: | :--- |
+| [`get_project_board`](#get_project_board) | Read + Harvest | 1 | Runs all 3 harvesters (inserts new turns into `conversation_turns`) |
+| [`record_decision`](#record_decision) | Write | 2 | Upserts `decisions` row and overwrites `<db_dir>/DECISIONS.md` |
+| [`list_decisions`](#list_decisions) | Read | 2 | None |
+| [`publish_context`](#publish_context) | Write | 1 | Upserts `project_board` key-value row |
+| [`update_task`](#update_task) | Write (CAS) | 3 | Atomically inserts/updates `tasks` + appends `task_events` |
+| [`get_task_history`](#get_task_history) | Read | 3 | None |
+| [`get_recent_context`](#get_recent_context) | Read | 4 | None |
+| [`get_turn`](#get_turn) | Read | 4 | None |
+| [`search_historical_context`](#search_historical_context) | Read (FTS5) | 4 | None |
+| [`get_project_summary`](#get_project_summary) | Read | 1–4 | None |
+
+<Note>
+  **Security classification note:** If configuring client approval policies, keep `update_task`, `record_decision`, and `publish_context` gated on confirmation/review. Note that `get_project_board` also writes newly harvested local transcript turns into SQLite.
+</Note>
+
+---
+
+## Tier 1: State Briefing & Board Metadata
+
+### `get_project_board`
+
+Synchronizes fresh turns from local Antigravity, Claude Code, and Codex transcripts, then compiles and returns the deterministic Tier 1 Living State Card.
+
+**Signature**
+```python
+def get_project_board(target_tokens: int = 450) -> str
+```
+
+**Parameters**
+| Name | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `target_tokens` | `int` | `450` | Token budget ceiling enforced via `tiktoken` (`cl100k_base`). Overrides `project_board['target_tokens']` when provided. |
+
+**Example Call**
+```json
+{
+  "target_tokens": 450
+}
+```
+
+**Returns (`str`)**
+Markdown string containing up to 6 sections (budget permitting):
+1. `# Project-M: Living Project Board` + `**Goal**: ...`
+2. `### 🔒 Binding Constraints`
+3. `### 🏛️ Active Decisions (Accepted)` (pinned first, then newest; max 5; overflow pointer if more exist)
+4. `### 📋 Active Tasks` (`in_progress`, `pending`, and completed count summary)
+5. `### ⚠️ Attention Required` (omitted when `target_tokens <= 50` or no warnings)
+6. `### 🔄 Recent Activity` (up to 2 recent turns if budget remains)
+
+**Side Effects**
+Calls `harvest_antigravity(db_path=db_path)`, `harvest_claude_code(db_path=db_path, project_cwd=project_cwd)`, and `harvest_codex(project_cwd=project_cwd, db_path=db_path)` before compiling.
+
+---
+
+### `publish_context`
+
+Upserts a key-value pair on the `project_board` table.
+
+**Signature**
+```python
+def publish_context(key: str, value: str) -> str
+```
+
+**Parameters**
+| Name | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `key` | `str` | *(required)* | Board metadata key. |
+| `value` | `str` | *(required)* | String value to store. |
+
+**Keys Recognized by the Compiler**
+| Key | Effect |
+| :--- | :--- |
+| `goal` | Displayed under `**Goal**: ...` at the top of Tier 1 and in `get_project_summary()["goal"]`. |
+| `current_milestone` | Displayed in `project-m status` and `get_project_summary()["current_milestone"]`. Omitting it triggers a warning. |
+| `constraints` | Split on `\n` and rendered under `### 🔒 Binding Constraints` on Tier 1. Non-bullet lines are prefixed with `- `. |
+| `target_tokens` | Optional repo-level default integer token cap (`> 0`) used when `compile_briefing_card(target_tokens=None)` is called. Invalid values fall back to `450`. |
+
+<Warning>
+  The tool signature accepts only `key` and `value` — there is no `updated_by` parameter in `server.py`.
+</Warning>
+
+**Example Call**
+```json
+{
+  "key": "current_milestone",
+  "value": "v0.3.0: Multi-repo daemon support"
+}
+```
+
+**Returns (`str`)**
+```text
+Successfully updated project board key 'current_milestone'.
+```
+
+---
+
+## Tier 2: Architectural Decision Records (ADRs)
+
+### `record_decision`
+
+Records or updates an ADR in the `decisions` table and deterministically regenerates `<db_dir>/DECISIONS.md`.
+
+**Signature**
+```python
+def record_decision(
+    decision_id: str,
+    title: str,
+    rationale: str,
+    decided_by: str = "agent",
+    status: str = "accepted",
+    pinned: bool | None = None,
+) -> str
+```
+
+**Parameters**
+| Name | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `decision_id` | `str` | *(required)* | Unique ID (e.g., `"ADR-001"`). **Note:** parameter name is `decision_id`, not `id`. |
+| `title` | `str` | *(required)* | Short descriptive title. |
+| `rationale` | `str` | *(required)* | Technical justification preserving exact paths, flags, signatures, and invariants. |
+| `decided_by` | `str` | `"agent"` | Author/client identity (e.g., `"claude"`, `"codex"`, `"antigravity"`, `"human"`). |
+| `status` | `str` | `"accepted"` | Lifecycle status: `"accepted"`, `"proposed"`, `"superseded"`, or `"rejected"` (unvalidated `TEXT` column). |
+| `pinned` | `bool \| None` | `None` | `True` pins on Tier 1; `False` explicitly unpins; `None` preserves existing `pinned` value on conflict/update (defaults to `0` on new insert). |
+
+**Example Call**
+```json
+{
+  "decision_id": "ADR-006",
+  "title": "Use SQLite WAL mode",
+  "rationale": "Enables concurrent readers with single writer and zero external daemons (PRAGMA journal_mode = WAL; busy_timeout = 10000).",
+  "decided_by": "claude",
+  "status": "accepted",
+  "pinned": true
+}
+```
+
+**Returns (`str`)**
+```text
+Successfully recorded decision [ADR-006]: 'Use SQLite WAL mode' with status 'accepted' [PINNED].
+```
+When `pinned` is not truthy, the ` [PINNED]` suffix is omitted.
+
+**Side Effects**
+1. Atomic `INSERT ... ON CONFLICT(id) DO UPDATE` in `decisions` (preserves original `created_at` on update).
+2. Overwrites `<db_dir>/DECISIONS.md` (`.project-m/DECISIONS.md` by default) via `export_decisions_md()`.
+
+---
+
+### `list_decisions`
+
+Retrieves Tier 2 ADRs on demand, ordered pinned-first then newest-first (`pinned DESC, created_at DESC, id DESC`).
+
+**Signature**
+```python
+def list_decisions(
+    status: str | None = "accepted",
+    limit: int = 20,
+) -> list[dict[str, Any]] | str
+```
+
+**Parameters**
+| Name | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `status` | `str \| None` | `"accepted"` | Filter by status (`"accepted"`, `"proposed"`, `"superseded"`, `"rejected"`), or `None` to return all statuses. |
+| `limit` | `int` | `20` | Maximum number of records to return. |
+
+**Example Call**
+```json
+{
+  "status": "accepted",
+  "limit": 20
+}
+```
+
+**Returns**
+- If matching rows exist: `list[dict[str, Any]]` with keys: `id`, `title`, `rationale`, `status`, `decided_by`, `pinned` (`0` or `1`), `created_at`.
+- If no rows match: `"No decisions found (status='accepted')."` (string with `repr(status)`).
+
+---
+
+## Tier 3: Task Baton Graph & Audit Trail
+
+### `update_task`
+
+Atomically creates, claims, updates, hands off, or completes a task using `mutate_task_cas()` (SQLite `BEGIN IMMEDIATE` + optimistic CAS version check).
+
+**Signature**
+```python
+def update_task(
+    task_id: str,
+    status: str,
+    title: str | None = None,
+    assigned_to: str | None = None,
+    notes: str | None = None,
+    expected_version: int | None = None,
+    updated_by: str | None = None,
+) -> str
+```
+
+**Parameters**
+| Name | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `task_id` | `str` | *(required)* | Unique task identifier (e.g., `"auth-oauth2-flow"`). |
+| `status` | `str` | *(required)* | Target status: `"pending"`, `"in_progress"`, or `"completed"`. |
+| `title` | `str \| None` | `None` | Optional title. On insert defaults to `task_id`; on update preserves existing title if `None`. |
+| `assigned_to` | `str \| None` | `None` | Owner identity (e.g., `"claude"`, `"antigravity"`, `"codex"`, `"human"`). Preserves existing owner on update if `None`. |
+| `notes` | `str \| None` | `None` | Progress or validation notes. On insert defaults to `""`; on update preserves existing notes if `None`. |
+| `expected_version` | `int \| None` | `None` | Optimistic lock version (`[vN]` from Tier 1). Pass `0` to assert the task must not yet exist; pass current `vN` for safe updates or intentional handoffs. |
+| `updated_by` | `str \| None` | `None` | Explicit actor written to `tasks.updated_by` and `task_events.actor`. Defaults to `new_owner` when omitted. |
+
+**Conflict Rules**
+`update_task` rejects mutation and returns a `CONFLICT:` string when:
+1. Task does not exist and `expected_version` is set to anything other than `0` (e.g. `1`).
+2. Task exists and `expected_version` is provided and `!= current.version`.
+3. `expected_version is None` AND current status is `"in_progress"` AND task already has an owner AND `assigned_to` is provided with a **different** owner (prevents silent task stealing).
+4. Concurrent modification raced the `UPDATE ... WHERE id = ? AND version = ?`.
+5. SQLite remained locked/busy after 3 retries.
+
+**Example Calls**
+
+*Claim a new task:*
+```json
+{
+  "task_id": "auth-oauth2-flow",
+  "title": "Implement OAuth2 PKCE flow",
+  "status": "in_progress",
+  "assigned_to": "claude",
+  "notes": "Starting PKCE verifier helper"
+}
+```
+
+*Intentional handoff to another agent:*
+```json
+{
+  "task_id": "auth-oauth2-flow",
+  "status": "in_progress",
+  "assigned_to": "antigravity",
+  "expected_version": 1,
+  "updated_by": "claude",
+  "notes": "Core verifier done; handing off for test harness"
+}
+```
+
+**Returns (`str`)**
+- *On success:*
+  ```text
+  Successfully updated task [auth-oauth2-flow] (Status: in_progress, Owner: @antigravity, Version: v2).
+  ```
+- *On conflict (when task exists):*
+  ```text
+  CONFLICT: Task [auth-oauth2-flow] was NOT updated (Task is already in_progress by @claude (v1). Pass expected_version=1 for an intentional handoff.)
+  Current State -> Status: in_progress | Owner: @claude | Version: v1 | Notes: Starting PKCE verifier helper
+  Action Required: Do NOT perform this task. Call get_project_board() to pick another pending task, or pass expected_version=1 only for an intentional handoff.
+  ```
+- *On conflict (when task does not exist or DB busy):*
+  ```text
+  CONFLICT: Task [auth-oauth2-flow] was NOT updated (<reason>)
+  ```
+
+---
+
+### `get_task_history`
+
+Returns the chronological immutable audit trail (`task_events`) for a task, ordered `version ASC, id ASC`.
+
+**Signature**
+```python
+def get_task_history(
+    task_id: str,
+    limit: int = 20,
+) -> list[dict[str, Any]] | str
+```
+
+**Parameters**
+| Name | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `task_id` | `str` | *(required)* | Task ID to inspect. |
+| `limit` | `int` | `20` | Maximum number of events to return. |
+
+**Returns**
+- If events exist: `list[dict[str, Any]]` with keys: `id`, `task_id`, `version`, `event_type` (`"created"`, `"claimed"`, `"updated"`, `"handed_off"`, `"completed"`), `status`, `assigned_to`, `actor`, `notes`, `created_at`.
+- If none found: `"No event history found for task '<task_id>'."`.
+
+---
+
+## Tier 4: Lossless Conversation History & FTS5 Search
+
+### `get_recent_context`
+
+Returns recent conversation turns in chronological order (oldest → newest within the latest `limit` rows).
+
+**Signature**
+```python
+def get_recent_context(
+    limit: int = 10,
+    source: str | None = None,
+) -> list[dict[str, Any]]
+```
+
+**Parameters**
+| Name | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `limit` | `int` | `10` | Maximum number of recent turns to return. |
+| `source` | `str \| None` | `None` | Optional filter: `"antigravity"`, `"codex"`, `"claude_code"`, `"all"`, or `None` for all clients. |
+
+**Returns (`list[dict[str, Any]]`)**
+Each dict contains: `id`, `source`, `session_id`, `project_path`, `role`, `content`, `timestamp`, `created_at`. Returns `[]` if empty.
+
+---
+
+### `get_turn`
+
+Fetches a single stored conversation turn by its exact deterministic ID.
+
+**Signature**
+```python
+def get_turn(turn_id: str) -> dict[str, Any] | str
+```
+
+**Parameters**
+| Name | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `turn_id` | `str` | *(required)* | Deterministic ID (e.g., `"antigravity:<session>:<step>"`, `"claude_code:<session>:<uuid>"`, `"codex:<item_id>"`). |
+
+**Returns**
+- If found: `dict[str, Any]` containing all columns from `conversation_turns`.
+- If not found: `"Turn '<turn_id>' not found in local project ledger."`.
+
+<Note>
+  While `get_turn()` performs no extra truncation at read time, the Antigravity and Claude Code harvesters cap ingested text at `2000` characters (`... [truncated]`). Codex harvester stores extracted message text without a 2,000-char cap.
+</Note>
+
+---
+
+### `search_historical_context`
+
+Performs lexical search across all harvested conversation turns using SQLite FTS5 with Porter stemming (`porter unicode61`) and Okapi BM25 ranking (`ORDER BY rank`).
+
+**Signature**
+```python
+def search_historical_context(
+    query: str,
+    limit: int = 5,
+    role: str | None = None,
+    source: str | None = None,
+) -> str
+```
+
+**Parameters**
+| Name | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `query` | `str` | *(required)* | Natural language or keyword terms. Punctuation is stripped and tokens are quoted before `MATCH` so FTS5 keywords (`AND`, `OR`, `NOT`, `NEAR`) never raise syntax errors. |
+| `limit` | `int` | `5` | Maximum number of results. |
+| `role` | `str \| None` | `None` | Optional exact filter: `"user"` or `"assistant"`. |
+| `source` | `str \| None` | `None` | Optional exact filter: `"antigravity"`, `"codex"`, or `"claude_code"`. |
+
+**Returns (`str`)**
+- *If matched:*
+  ```text
+  Found 2 historical turn(s) for query 'wal mode':
+
+  1. [ANTIGRAVITY | USER] (2026-12-20T10:15:00Z)
+     Turn ID: antigravity:caa4cbcc:447
+     Excerpt: ...
+
+  ```
+- *If empty or query contains only punctuation:*
+  ```text
+  No historical turns matched query: '<query>'.
+  ```
+
+---
+
+## Diagnostics
+
+### `get_project_summary`
+
+Returns a structured diagnostics snapshot without Markdown parsing.
+
+**Signature**
+```python
+def get_project_summary() -> dict[str, Any]
+```
+
+**Returns (`dict[str, Any]`)**
+```json
+{
+  "goal": "Build Project-M local-first MCP server",
+  "current_milestone": "v0.2.0",
+  "total_decisions": 5,
+  "in_progress_tasks": 1,
+  "pending_tasks": 2,
+  "completed_tasks": 4,
+  "total_turns": 142,
+  "is_healthy": true,
+  "warnings": [],
+  "unowned_active_tasks": [],
+  "unverified_completions": []
+}
+```
+
+| Field | Semantics & Caveats |
+| :--- | :--- |
+| `total_decisions` | Count of `get_decisions(limit=100)` across **all statuses** (capped at `100`). |
+| `total_turns` | Count of `get_recent_turns(limit=1000)` (capped at `1000`). |
+| `is_healthy` | `True` iff `unowned_active_tasks` and `unverified_completions` are both empty. |
+| `warnings` | Includes unowned active task count, unverified completion count, and missing `current_milestone`. Does **not** include the `stale_turns >= 6` drift check from `compile_briefing_card()`. |

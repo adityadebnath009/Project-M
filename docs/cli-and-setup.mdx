@@ -1,0 +1,145 @@
+---
+title: "CLI, REPL & Client Setup"
+description: "project-m CLI commands, interactive REPL slash commands, setup.py auto-installer paths, manual JSON/TOML configs, and Docker execution."
+icon: "terminal"
+---
+
+Project-M ships a Click-based CLI (`project-m` and `mcp-project-m`, both bound to `project_m.cli:main`) and a readline-powered interactive REPL shell (`src/project_m/shell.py`).
+
+## CLI Subcommands (`src/project_m/cli.py`)
+
+| Command | Options | Behavior |
+| :--- | :--- | :--- |
+| `project-m` | `--version` (`project-m, version 0.2.0`) | With no subcommand, launches the interactive REPL (`start_shell()`). |
+| `project-m shell` | — | Explicitly launches the interactive REPL. |
+| `project-m run` | — | Prints Rich startup banner to **`stderr`**, then runs `server.run()` over `stdio` (JSON-RPC 2.0). |
+| `project-m board` | `--target-tokens INT` (default `450`) | Compiles and renders the Tier 1 Living State Card directly from SQLite (does **not** run transcript harvesters). |
+| `project-m status` | — | Displays `get_project_summary()` metrics, active task batons, and governance warnings. |
+| `project-m fetch` | — | Displays the Neofetch-style system, database, and compile-latency summary. |
+| `project-m export` | `--output`, `-o PATH` (default `PROJECT_STATE.md`) | Writes `compile_briefing_card()` output to a static Markdown file. |
+| `project-m setup` | `--client`, `-c [all\|claude\|antigravity\|codex]` (default `all`) | Patches local client MCP configs (with `.bak` backups) and installs `SKILL.md`. |
+
+## Interactive REPL Slash Commands (`src/project_m/shell.py`)
+
+Commands work with or without a leading `/` and support Tab autocompletion via `readline`. Arguments are tokenized with `shlex.split()`.
+
+| Command | Syntax | Description |
+| :--- | :--- | :--- |
+| `/board` | `/board [target_tokens]` | Compiles and displays Tier 1 State Card (default `450`). |
+| `/status` | `/status` | Prints health badge, goal, and active warnings. |
+| `/tasks` | `/tasks` | Displays all tasks grouped by `in_progress`, `pending`, `completed` with `[vN]` and owner. |
+| `/task` | `/task <id> <status> [@owner] [notes...]` | Calls `add_task()` (bypasses CAS conflict check, but still increments `version` and appends a `task_events` row; preserves existing title and owner if omitted). |
+| `/decisions` | `/decisions` | Lists up to 50 ADRs with `★` pin marker. |
+| `/decide` | `/decide <id> "<title>" "<rationale>" [status] [--pin]` | Calls `add_decision(..., decided_by="human")` and regenerates `DECISIONS.md`. |
+| `/pin` / `/unpin` | `/pin <id>` / `/unpin <id>` | Updates `decisions.pinned` and regenerates `DECISIONS.md`. |
+| `/fetch` | `/fetch` | Renders the Neofetch-style specs screen. |
+| `/export` | `/export [filename]` | Exports Tier 1 state card to Markdown (default `PROJECT_STATE.md`). |
+| `/setup` | `/setup [all\|claude\|antigravity\|codex]` | Runs `run_setup()` for the chosen client(s). |
+| `/clear` / `/cls` | `/clear` | Clears the screen and reprints the banner. |
+| `/help` / `/?` | `/help` | Shows command cheat sheet. |
+| `/exit` / `/quit` / `/q` | `/exit` | Exits the REPL cleanly. |
+
+## Automated Client Setup (`src/project_m/setup.py`)
+
+`project-m setup` configures MCP server entries and installs the agent skill (`SKILL.md`, falling back to `skills.md`, then `DEFAULT_SKILL_TEXT`). Existing config files are copied to `<file>.bak` before modification.
+
+### Target Config & Skill Paths
+
+| Client | MCP Config Path | Skill Install Path |
+| :--- | :--- | :--- |
+| **Claude Desktop** | macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`<br/>Windows: `%APPDATA%\Claude\claude_desktop_config.json`<br/>Linux: `~/.config/Claude/claude_desktop_config.json` | `~/.claude/skills/project-m/SKILL.md` |
+| **Google Antigravity** | `~/.gemini/antigravity/mcp_config.json` | `~/.gemini/antigravity/skills/project-m/SKILL.md` |
+| **OpenAI Codex** | `~/.codex/config.toml` | `~/.codex/skills/project-m/SKILL.md` |
+
+### Injected Config Format
+
+`setup.py` always injects a `uv --directory <cwd>` invocation pointing at the directory where `project-m setup` was run:
+
+<Warning>
+  **Run `project-m setup` from inside the cloned `Project-M` repository.** If you installed globally (`pip` / `uv tool`) and run `project-m setup` from another project directory, the generated `uv --directory <that-dir> run project-m run` command will fail. Use the manual `project-m run` snippet below instead.
+</Warning>
+
+**JSON (Claude Desktop & Antigravity):**
+```json
+{
+  "mcpServers": {
+    "project-m": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/absolute/path/to/Project-M",
+        "run",
+        "project-m",
+        "run"
+      ]
+    }
+  }
+}
+```
+
+**TOML (Codex):**
+```toml
+[mcp_servers.project-m]
+command = "uv"
+args = ["--directory", "/absolute/path/to/Project-M", "run", "project-m", "run"]
+```
+
+If `[mcp_servers.project-m]` already exists in Codex's `config.toml`, `configure_codex()` leaves it untouched and reports it as already configured.
+
+### Alternative Manual Configs
+
+If you installed `mcp-project-m` globally (`uv tool install mcp-project-m` or `pip install mcp-project-m`), you can invoke the binary directly:
+
+```json
+{
+  "mcpServers": {
+    "project-m": {
+      "command": "project-m",
+      "args": ["run"]
+    }
+  }
+}
+```
+
+Or zero-install via `uvx`:
+
+```json
+{
+  "mcpServers": {
+    "project-m": {
+      "command": "uvx",
+      "args": ["--from", "mcp-project-m", "project-m", "run"]
+    }
+  }
+}
+```
+
+<Note>
+  **Working directory note:** Because `resolve_db_path()` writes to `<cwd>/.project-m/state.db`, the database used by an MCP client depends on the working directory from which it spawns `project-m run` (unless `db_path` is passed to `create_server()`).
+</Note>
+
+## Recommended `.gitignore`
+
+```gitignore
+.project-m/*
+!.project-m/DECISIONS.md
+*.db
+*.db-wal
+*.db-shm
+```
+
+Commit `.project-m/DECISIONS.md` for Git PR reviews; keep local SQLite files untracked.
+
+## Containerized Execution (`Dockerfile`)
+
+The repository includes a `Dockerfile` built on `python:3.12-slim` with `uv`:
+
+- Copies `pyproject.toml`, `uv.lock`, `README.md`, `LICENSE`, and `src/`.
+- Runs `uv sync --frozen --no-dev`.
+- Sets `PATH="/app/.venv/bin:$PATH"` and `PYTHONUNBUFFERED=1`.
+- Uses `ENTRYPOINT ["project-m", "run"]`.
+
+```bash
+docker build -t mcp-project-m .
+docker run -i --rm -v "$(pwd)/.project-m:/app/.project-m" mcp-project-m
+```

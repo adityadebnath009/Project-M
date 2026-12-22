@@ -1,0 +1,27 @@
+---
+title: "Plain-English Glossary"
+description: "Quick, jargon-free explanations of every term used across the Project-M documentation."
+icon: "spell-check"
+---
+
+New to MCP servers or Project-M? Here is what every term means in plain English.
+
+| Term | Plain-English Meaning |
+| :--- | :--- |
+| **MCP (Model Context Protocol)** | A standard plug-in cable that lets AI apps (Claude, Antigravity, Codex) call local tools on your computer. |
+| **MCP Tool** | A function an AI assistant can call on your behalf (like `get_project_board` or `update_task`). Project-M provides **10 tools**. |
+| **`stdio` / JSON-RPC 2.0** | How the AI app talks to Project-M: by sending text messages through standard input/output pipes on your computer (no web server or open network port needed). |
+| **Living State Card (Tier 1)** | A short, compact summary (default max **450 tokens**) containing your goal, rules, top decisions, active tasks, and warnings. Every AI reads this first. |
+| **Token** | Roughly ¾ of an English word. Keeping Tier 1 under 450 tokens saves context space and cost so your AI focuses on your actual code. |
+| **ADR (Architectural Decision Record, Tier 2)** | A saved note explaining a key technical choice (what you picked and why) so future AI sessions don't reverse it. |
+| **Pinned ADR** | A core decision marked `pinned=True` (or `★` in the terminal) so it always stays visible on the short Tier 1 summary card. |
+| **Task Baton (Tier 3)** | A task owned by one agent or person at a time (like a relay baton). Prevents two AIs from doing or overwriting the same task at once. |
+| **CAS (Compare-And-Swap) / `expected_version`** | A safety check on task updates. You tell Project-M which version (`[v1]`, `[v2]`, etc.) you think you're editing; if someone else changed it first, Project-M returns **`CONFLICT`** instead of overwriting their work. |
+| **Harvester / Adapter** | A small read-only reader that copies recent messages from your local Antigravity, Claude Code, or Codex logs into Project-M's database automatically. |
+| **Turn (Tier 4)** | A single user message or AI reply saved from a chat session. |
+| **SQLite WAL (Write-Ahead Logging)** | A local single-file database mode that lets multiple AI apps safely read at the same time while another writes. No database server needed. |
+| **FTS5 & BM25** | SQLite's built-in offline keyword search engine. It matches word roots (e.g., *"connecting"* matches *"connected"*) and ranks the best matches first. |
+| **State Drift** | When 6 or more AI chat turns happen without anyone updating the board, tasks, or decisions — a reminder that the whiteboard might be out of date. |
+| **`uv` / `uvx`** | Fast, modern tools for installing and running Python apps. `uvx` runs a tool temporarily without installing it globally. |
+| **REPL (Shell)** | The interactive `project-m ❯` terminal prompt where you can type slash commands like `/board` and `/tasks`. |
+| **Skill (`SKILL.md`)** | A short instruction sheet installed into your AI app's skills folder that teaches the AI *when* and *how* to use Project-M automatically. |

@@ -1,0 +1,71 @@
+---
+title: "Project-M"
+description: "Share one local memory across Claude, OpenAI Codex, and Google Antigravity — no copy-pasting, no cloud, no lost context."
+icon: "book-open"
+---
+
+When you switch between **Claude Desktop / Claude Code**, **OpenAI Codex**, and **Google Antigravity**, each AI forgets what you agreed on in the other one.
+
+**Project-M** fixes that by giving all of your AI assistants **one shared whiteboard on your own computer**:
+- **Project goal & rules** — every AI sees what you're building right away.
+- **Decision log** — saved choices (and `.project-m/DECISIONS.md`) so one AI won't undo another's decision.
+- **Task handoffs** — prevents two AIs from working on or overwriting the same task at once.
+- **Searchable history** — offline keyword search across your past local AI conversations.
+
+Everything runs **100% locally** with zero accounts, zero telemetry, and zero paid APIs.
+
+<Frame caption="How Project-M protects task ownership across @claude, @codex, and @antigravity">
+  <img src="/images/demo.gif" alt="Project-M Baton Handoff and CAS Conflict Demo" />
+</Frame>
+
+## Where Should I Start?
+
+<CardGroup cols={2}>
+  <Card title="New Here? Setup From Zero" icon="rocket" href="/quickstart">
+    Step-by-step installation for macOS, Windows, and Linux — no prior MCP or Python experience required.
+  </Card>
+  <Card title="Your First 5 Minutes" icon="play" href="/usage-guide">
+    Copy-paste prompts and simple terminal commands to start sharing goals, tasks, and decisions today.
+  </Card>
+  <Card title="Troubleshooting & FAQ" icon="circle-question" href="/troubleshooting">
+    Quick fixes for common setup problems, error messages, config backups, and `CONFLICT` alerts.
+  </Card>
+  <Card title="Plain-English Glossary" icon="spell-check" href="/glossary">
+    Jargon-free definitions of MCP, ADR, CAS, SQLite WAL, FTS5, tokens, and more.
+  </Card>
+</CardGroup>
+
+## Building or Integrating? (Developer Docs)
+
+<CardGroup cols={2}>
+  <Card title="MCP Tools Reference" icon="wrench" href="/mcp-tools">
+    Exact signatures, defaults, return shapes, conflict rules, and JSON examples for all **10 MCP tools** plus `create_server()`.
+  </Card>
+  <Card title="Architecture" icon="diagram-project" href="/architecture">
+    4-tier memory hierarchy, Mermaid diagrams, token-budget compilation rules, CAS concurrency, and stdio isolation.
+  </Card>
+  <Card title="Storage & Schema" icon="database" href="/storage-and-schema">
+    SQLite WAL layer, ER diagram, migrations, FTS5 search, query sanitization, and task state machine.
+  </Card>
+  <Card title="Adapters, CLI & Contributing" icon="code" href="/development">
+    Transcript harvesters, CLI/REPL internals, CI/CD release workflows, 210 tests, and known doc drift.
+  </Card>
+</CardGroup>
+
+## Quick Facts
+
+| Property | Value |
+| :--- | :--- |
+| **Package Name** | `mcp-project-m` (`0.2.0`) |
+| **MCP Server Name** | `project_m` (`10` tools, no resources or prompts) |
+| **CLI Commands** | `project-m` or `mcp-project-m` |
+| **Python Requirement** | `>=3.12` (3.12, 3.13, 3.14 supported) |
+| **Local Storage** | `.project-m/state.db` (fallback: `~/.project-m/global.db`) |
+| **Transport** | `stdio` (JSON-RPC 2.0) — no open ports |
+| **License** | [MIT](https://github.com/adityadebnath009/Project-M/blob/main/LICENSE) |
+
+## What's Next
+
+<Card title="Roadmap & Future Aspects" icon="compass" href="/roadmap">
+  Explore near-term polish, planned AI client adapters (Cursor, Windsurf, Cline, Aider, Gemini CLI), MCP Resources & Prompts, and Project-M's long-term vision.
+</Card>

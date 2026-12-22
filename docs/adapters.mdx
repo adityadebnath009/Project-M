@@ -1,0 +1,96 @@
+---
+title: "Client Adapters (Harvesters)"
+description: "Ambient transcript harvesters for Google Antigravity, Claude Code CLI, and OpenAI Codex, plus a guide to adding new client adapters."
+icon: "plug"
+---
+
+Project-M passively harvests conversation turns from local AI client logs whenever `sync_and_compile()` (and therefore the `get_project_board` MCP tool) runs.
+
+Adapters live in `src/project_m/adapters/`:
+
+- `antigravity.py` — Google Antigravity
+- `claude_code.py` — Anthropic Claude Code CLI
+- `codex.py` — OpenAI Codex / ChatGPT Desktop
+
+All adapters are **read-only** against client logs and write exclusively to Project-M's SQLite database using `insert_turn()` (`INSERT OR IGNORE`), guaranteeing idempotent deduplication across repeated syncs.
+
+## Adapter Comparison
+
+| Property | Antigravity | Claude Code | Codex |
+| :--- | :--- | :--- | :--- |
+| **Module** | `adapters/antigravity.py` | `adapters/claude_code.py` | `adapters/codex.py` |
+| **Entrypoint** | `harvest_antigravity(transcript_path, session_id, db_path)` | `harvest_claude_code(session_path, project_cwd, db_path)` | `harvest_codex(rollout_path, project_cwd, codex_db_path, db_path)` |
+| **DB `source` value** | `"antigravity"` | `"claude_code"` | `"codex"` |
+| **Discovery Path** | `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` | `~/.claude/projects/<sanitized_cwd>/*.jsonl` | `~/.codex/state_5.sqlite` → `threads.rollout_path` |
+| **Selection Rule** | Matching `conversation_id`, or newest `transcript.jsonl` by `st_mtime` | Newest `*.jsonl` for `project_cwd`, else newest across all projects | Opened with `?mode=ro`; newest non-archived (`archived = 0`) thread for `cwd`, else global newest |
+| **Deterministic `turn_id`** | `antigravity:<session_id>:<step_index>` | `claude_code:<session_id>:<uuid>` (fallback `<session_id>_<timestamp>`) | `codex:<item_id>` (fallback `data.timestamp`) |
+| **Content Cap** | `2000` chars (`... [truncated]`) | `2000` chars (`... [truncated]`) | No character cap applied |
+
+<Warning>
+  `project_cwd` is passed to `harvest_claude_code()` and `harvest_codex()` by `sync_and_compile()`, but **not** to `harvest_antigravity()` — Antigravity always picks the most recently modified transcript under `~/.gemini/antigravity/brain/` unless `transcript_path` or `session_id` is passed directly.
+</Warning>
+
+---
+
+## Per-Adapter Details
+
+### 1. Google Antigravity (`antigravity.py`)
+
+- **Role mapping:**
+  - `type == "USER_INPUT"` or `source == "USER_EXPLICIT"` → `"user"`
+  - `type == "PLANNER_RESPONSE"` or `source == "MODEL"` → `"assistant"`
+  - All other step types are ignored.
+- **Content cleaning (`clean_turn_content`):**
+  - Strips `<ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>` and `<SYSTEM_MESSAGE>...</SYSTEM_MESSAGE>` blocks (`re.DOTALL`).
+  - Removes `<USER_REQUEST>` and `</USER_REQUEST>` tags.
+  - Trims whitespace and caps length at `2000` chars (`... [truncated]`).
+- **Session ID extraction:** Uses explicit `session_id` if provided, else derives the conversation folder name via `target_path.parent.parent.parent.name` (fallback `"default"`).
+- **Timestamp:** `data.get("created_at")`.
+
+### 2. Claude Code CLI (`claude_code.py`)
+
+- **Path sanitization (`sanitize_project_path`):** Resolves `project_cwd` and replaces every `/` with `-` (e.g., `/Users/dev/app` → `-Users-dev-app`).
+- **Role mapping:** Only processes JSONL records where `type` is `"user"` or `"assistant"`. Reads `role` from `message.role` (fallback `msg_type`).
+- **Multi-block extraction:** If `message.content` is a list:
+  - `type == "text"` → appends `block["text"]`
+  - `type == "tool_use"` → appends `"[Tool Call: <name>]"`
+  - Joined with `"\n"`.
+- **Content cleaning (`clean_claude_content`):**
+  - Strips `<local-command-caveat>`, `<local-command-stdout>`, `<command-name>`, `<command-message>`, and `<command-args>` blocks.
+  - Removes `[Your previous response had no visible output.*?]` and `[Request interrupted by user]` echoes (case-insensitive).
+  - Trims whitespace and caps length at `2000` chars (`... [truncated]`).
+- **Session ID:** `data.get("sessionId")` → passed `session_id` (`target.stem`) → `"default"`.
+- **Timestamp:** `data.get("timestamp")`.
+
+### 3. OpenAI Codex (`codex.py`)
+
+- **Zero-lock SQLite discovery:** Connects to `~/.codex/state_5.sqlite` using URI read-only mode:
+  ```python
+  uri = f"file:{db_file.resolve()}?mode=ro"
+  sqlite3.connect(uri, uri=True, timeout=5.0)
+  ```
+  Queries `SELECT rollout_path FROM threads WHERE [cwd = ? AND] archived = 0 ORDER BY updated_at DESC LIMIT 1;`. Returns `None` gracefully on missing DB, operational errors, or missing rollout file.
+- **Line filtering:** Only processes records where `payload.type == "item_completed"`.
+- **Role mapping:**
+  - `item.type == "UserMessage"` → `"user"`
+  - `item.type == "AgentMessage"` → `"assistant"`
+  - All other item types (tool calls, reasoning, command executions) are ignored.
+- **Content extraction:** Joins non-empty `elem["text"].strip()` entries from `item.content` with `"\n\n"`.
+- **Session ID:** `payload.get("thread_id", "default")`.
+- **Timestamp:** `data.get("timestamp")`.
+
+---
+
+## Adding a New Client Adapter
+
+To integrate another AI assistant (e.g., Cursor, Windsurf, Aider):
+
+1. Create `src/project_m/adapters/<client>.py` implementing:
+   - `find_active_<client>_session(...) -> Path | None`
+   - `parse_<client>_line(line_str: str, ...) -> dict[str, Any] | None` returning keys: `turn_id`, `source`, `session_id`, `role` (`"user"`/`"assistant"`), `content`, `timestamp`.
+   - `harvest_<client>(..., db_path: Path | None = None) -> int` calling `insert_turn(...)` and returning the count of newly inserted rows.
+2. Use a globally unique deterministic `turn_id` prefix: `<client>:<session_id>:<unique_msg_id>`.
+3. Open any external client SQLite DB with `?mode=ro` to avoid locking the host application.
+4. Register the call inside `sync_and_compile()` in `src/project_m/blackboard.py`.
+5. Update `setup.py` if the client supports automated MCP config/skill installation.
+6. Add unit tests in `tests/test_adapters.py` (or a new `tests/test_<client>.py`) covering parsing, filtering, cleaning, discovery, and deduplication.

@@ -1,0 +1,94 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Project-M",
+  "colors": {
+    "primary": "#D97706",
+    "light": "#F59E0B",
+    "dark": "#EA580C"
+  },
+  "logo": {
+    "light": "/images/logo_transparent.png",
+    "dark": "/images/logo_transparent.png",
+    "href": "/"
+  },
+  "favicon": "/images/logo_transparent.png",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Getting Started",
+        "groups": [
+          {
+            "group": "Start Here",
+            "pages": [
+              "index",
+              "quickstart",
+              "usage-guide"
+            ]
+          },
+          {
+            "group": "Help & Concepts",
+            "pages": [
+              "glossary",
+              "troubleshooting",
+              "roadmap"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "MCP Tools Reference",
+        "groups": [
+          {
+            "group": "Server API (10 Tools)",
+            "pages": [
+              "mcp-tools"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Developer Guide",
+        "groups": [
+          {
+            "group": "Internals",
+            "pages": [
+              "architecture",
+              "storage-and-schema",
+              "adapters"
+            ]
+          },
+          {
+            "group": "Operations & Contributing",
+            "pages": [
+              "cli-and-setup",
+              "development"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "GitHub",
+        "href": "https://github.com/adityadebnath009/Project-M"
+      },
+      {
+        "label": "Issues",
+        "href": "https://github.com/adityadebnath009/Project-M/issues"
+      }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "PyPI",
+      "href": "https://pypi.org/project/mcp-project-m/"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/adityadebnath009/Project-M"
+    }
+  }
+}

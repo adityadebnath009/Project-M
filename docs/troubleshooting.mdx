@@ -1,0 +1,124 @@
+---
+title: "Troubleshooting & FAQ"
+description: "Fixes for common setup problems, error messages, config backups, and frequently asked questions."
+icon: "circle-question"
+---
+
+Hit a snag? Most Project-M issues have a quick one-minute fix below.
+
+## Installation & Connection Issues
+
+<AccordionGroup>
+  <Accordion title="command not found: uv">
+    Your terminal doesn't know where `uv` was installed yet.
+    1. **Close and completely reopen** your terminal window.
+    2. Run `uv --version`.
+    3. If it still fails on macOS/Linux, check that `~/.local/bin` is on your `PATH` (for example, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` or `~/.bashrc`).
+  </Accordion>
+
+  <Accordion title="command not found: project-m">
+    - If you installed via **Option A** (cloned repo), run commands with `uv run project-m ...` from inside the `Project-M` folder.
+    - If you want a global `project-m` command from any folder, install it with:
+      ```bash
+      uv tool install mcp-project-m
+      ```
+    - Both `project-m` and `mcp-project-m` run the exact same program.
+  </Accordion>
+
+  <Accordion title="Project-M doesn't show up in Claude Desktop, Antigravity, or Codex">
+    1. Make sure you **completely quit** the app (Cmd+Q on macOS, close from system tray on Windows) and reopen it.
+    2. Open the config file for your app and verify it is valid JSON (no trailing comma or missing quote):
+       - Claude (macOS): `~/Library/Application Support/Claude/claude_desktop_config.json`
+       - Claude (Windows): `%APPDATA%\Claude\claude_desktop_config.json`
+       - Claude (Linux): `~/.config/Claude/claude_desktop_config.json`
+       - Antigravity: `~/.gemini/antigravity/mcp_config.json`
+       - Codex: `~/.codex/config.toml`
+    3. Check that the `command` (`project-m` or `uv`) is accessible when launched from a desktop app. On macOS, desktop apps sometimes don't inherit shell `PATH` — using the full path from `which uv` or `which project-m` fixes this immediately.
+  </Accordion>
+
+  <Accordion title="Server fails to start with 'uv --directory ... failed' or 'project-m not found'">
+    This happens when `project-m setup` was run **outside** the cloned `Project-M` repository (for example, after `pip install mcp-project-m` inside your own app folder).
+
+    **Fix:** Open your client's MCP config file and change the entry to call `project-m run` directly (if globally installed) or point `--directory` to the actual `Project-M` clone:
+    ```json
+    {
+      "mcpServers": {
+        "project-m": {
+          "command": "project-m",
+          "args": ["run"]
+        }
+      }
+    }
+    ```
+    Then restart your AI app.
+  </Accordion>
+
+  <Accordion title="I get a JSON-RPC or parse error when connecting a custom client">
+    MCP communicates over `stdout` strictly in JSON-RPC 2.0 format.
+    - Always launch the server with **`project-m run`**, **not** bare `project-m` (bare `project-m` opens the interactive terminal REPL).
+    - Project-M already prints its startup banner to `stderr` so `stdout` stays clean.
+  </Accordion>
+
+  <Accordion title="Codex config says 'already configured', but I want to update the path">
+    `configure_codex()` skips editing `~/.codex/config.toml` if it finds `[mcp_servers.project-m]`. Open `~/.codex/config.toml` in a text editor and update the `command` / `args` lines under `[mcp_servers.project-m]` directly.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Using Project-M Day-to-Day
+
+<AccordionGroup>
+  <Accordion title="update_task returned CONFLICT — did something break?">
+    No! That's Project-M **protecting your work**. It means either:
+    - Another AI agent already owns that `in_progress` task, **or**
+    - The version number you passed (`expected_version`) is older than the task's current version.
+
+    **What to do:**
+    1. Call `get_project_board()` to see the latest owner and `[vN]` version.
+    2. Either pick a different task, or call `get_task_history(task_id)` and pass the current `expected_version` for an intentional handoff.
+  </Accordion>
+
+  <Accordion title="Why doesn't project-m board show my newest chat messages?">
+    `project-m board` reads what is already inside `.project-m/state.db` — it does **not** scan client logs. Call `get_project_board()` from your AI assistant (which triggers all three log harvesters before compiling the card).
+  </Accordion>
+
+  <Accordion title="Where is my data stored? Does anything leave my computer?">
+    All data lives locally in `<your-project>/.project-m/state.db` (or `~/.project-m/global.db` if the current folder isn't writable). Project-M has **zero cloud services, zero accounts, zero telemetry, and zero paid API calls**.
+  </Accordion>
+
+  <Accordion title="How do I check which database an MCP client is actually using?">
+    Run `project-m status` — the subtitle prints the exact database path. Remember that MCP clients run `project-m run` in whatever working directory the client spawns it from, so check where your client starts the process if your board looks empty.
+  </Accordion>
+
+  <Accordion title="My Antigravity or Claude chat looks slightly cut off in get_turn()">
+    That is expected for very long messages: the Antigravity and Claude Code harvesters cap ingested turn text at **2,000 characters** (ending with `... [truncated]`) to keep storage compact. Codex turns are stored without that 2,000-character cap.
+  </Accordion>
+
+  <Accordion title="How do I restore my AI app config backup?">
+    Every time `project-m setup` edits a config file, it copies the original to `<filename>.bak` in the same folder (for example, `claude_desktop_config.json.bak`). Rename the `.bak` file back to the original filename and restart the app.
+  </Accordion>
+
+  <Accordion title="How do I start fresh on a project?">
+    Delete the `.project-m/` folder inside that project directory (or just `.project-m/state.db*`). Project-M will automatically recreate a clean database the next time you run a command or call a tool.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Frequently Asked Questions
+
+**Do I need to install Project-M separately for each project?**
+No. You install it once on your computer (and connect it once to your AI apps). Each project folder gets its own `.project-m/state.db` automatically.
+
+**Do I need to pay for OpenAI / embedding APIs to use search?**
+No. Search uses SQLite's built-in **FTS5** full-text engine right on your machine — completely free and offline.
+
+**Does it work offline?**
+Yes, 100% offline after installation.
+
+**Can I edit `.project-m/DECISIONS.md` by hand?**
+Don't edit it by hand — it gets overwritten automatically whenever a decision is recorded, pinned, or unpinned. Update decisions through `record_decision()` or `/decide` / `/pin` / `/unpin` instead.
+
+**Still stuck?**
+Open an issue on [GitHub Issues](https://github.com/adityadebnath009/Project-M/issues) with your OS, Python version, AI client name, and the error message.

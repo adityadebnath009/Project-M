@@ -1,0 +1,226 @@
+---
+title: "Setup From Zero"
+description: "Complete step-by-step installation guide for Project-M — even if you have never used MCP, uv, or Python tools before."
+icon: "rocket"
+---
+
+This guide takes you from a fresh computer to a working Project-M setup connected to **Claude Desktop**, **Google Antigravity**, or **OpenAI Codex**. No prior knowledge of MCP or Python packaging is assumed.
+
+## What You Need Before Starting
+
+- **macOS, Linux, or Windows**
+- At least one supported AI app installed (**Claude Desktop**, **Claude Code**, **Google Antigravity**, or **OpenAI Codex**)
+- **Python 3.12 or newer**
+- **`uv`** (a free, fast tool that installs and runs Python apps cleanly)
+
+### Step 1: Check Python and Install `uv`
+
+Open your terminal app (**Terminal** on macOS/Linux, **PowerShell** on Windows) and check if `uv` is already installed:
+
+```bash
+uv --version
+```
+
+If you see a version number (like `uv 0.13.x`), skip to Step 2. Otherwise, install `uv` with the command for your computer:
+
+<CodeGroup>
+```bash macOS / Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+```powershell Windows (PowerShell)
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+</CodeGroup>
+
+Close and reopen your terminal, then run `uv --version` again to confirm it worked.
+
+> Don't have Python 3.12+? `uv` can install it for you in one line:
+> ```bash
+> uv python install 3.12
+> ```
+
+---
+
+## Step 2: Choose How to Install Project-M
+
+Pick **one** of these three options:
+
+<Tabs>
+  <Tab title="Option A: Recommended (Clone & Auto-Connect)">
+    Best if you want the one-command `project-m setup` installer to automatically configure Claude Desktop, Antigravity, and Codex for you.
+
+    ```bash
+    git clone https://github.com/adityadebnath009/Project-M.git
+    cd Project-M
+    uv sync
+    ```
+
+    Now run the auto-installer **while still inside the `Project-M` folder**:
+
+    ```bash
+    uv run project-m setup
+    ```
+
+    To configure only one app instead of all three:
+    ```bash
+    uv run project-m setup -c claude        # Claude Desktop only
+    uv run project-m setup -c antigravity   # Google Antigravity only
+    uv run project-m setup -c codex         # OpenAI Codex only
+    ```
+  </Tab>
+
+  <Tab title="Option B: Global Command (pip / uv tool)">
+    Best if you want to type `project-m` from any project folder on your computer.
+
+    ```bash
+    uv tool install mcp-project-m
+    # or with standard pip:
+    pip install mcp-project-m
+    ```
+
+    Verify it works:
+    ```bash
+    project-m --version
+    # Expected: project-m, version 0.2.0
+    ```
+
+    <Warning>
+      **Important:** Do **not** run `project-m setup` from an unrelated folder when using Option B. Currently, `project-m setup` writes a `uv --directory <current-folder> run project-m run` entry, which only works inside the cloned `Project-M` repository. Instead, paste the manual config snippet in Step 3 below.
+    </Warning>
+  </Tab>
+
+  <Tab title="Option C: Try Without Installing (uvx)">
+    Best if you just want to try the interactive terminal interface right away inside any folder:
+
+    ```bash
+    cd /path/to/your-project
+    uvx --from mcp-project-m project-m
+    ```
+
+    Type `/help` to see commands, or `/exit` to quit. Nothing is permanently installed on your system.
+  </Tab>
+</Tabs>
+
+---
+
+## Step 3: Manual App Configuration (If You Skipped Option A)
+
+If you chose **Option B** or **Option C**, open the config file for your AI app and add the `project-m` entry. (If the file doesn't exist yet, create it.)
+
+<Tabs>
+  <Tab title="Claude Desktop">
+    **Config file location:**
+    - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+    - **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+    - **Linux:** `~/.config/Claude/claude_desktop_config.json`
+
+    ```json
+    {
+      "mcpServers": {
+        "project-m": {
+          "command": "project-m",
+          "args": ["run"]
+        }
+      }
+    }
+    ```
+
+    *(Using zero-install `uvx` instead of a global install? Replace `"command": "project-m", "args": ["run"]` with `"command": "uvx", "args": ["--from", "mcp-project-m", "project-m", "run"]`.)*
+  </Tab>
+
+  <Tab title="Google Antigravity">
+    **Config file location:** `~/.gemini/antigravity/mcp_config.json`
+
+    ```json
+    {
+      "mcpServers": {
+        "project-m": {
+          "command": "project-m",
+          "args": ["run"]
+        }
+      }
+    }
+    ```
+  </Tab>
+
+  <Tab title="OpenAI Codex">
+    **Config file location:** `~/.codex/config.toml`
+
+    ```toml
+    [mcp_servers.project-m]
+    command = "project-m"
+    args = ["run"]
+    ```
+  </Tab>
+</Tabs>
+
+<Tip>
+  If your config file already has other servers inside `"mcpServers"`, keep them and just add the `"project-m": { ... }` block separated by a comma.
+</Tip>
+
+---
+
+## Step 4: Restart Your AI App
+
+Completely **quit and reopen** Claude Desktop, Antigravity, or Codex so it reads the new configuration file.
+
+<Note>
+  If you ran `project-m setup` (Option A), it also copied Project-M's instruction file (`SKILL.md`) into:
+  - Claude: `~/.claude/skills/project-m/SKILL.md`
+  - Antigravity: `~/.gemini/antigravity/skills/project-m/SKILL.md`
+  - Codex: `~/.codex/skills/project-m/SKILL.md`
+
+  It also saved a backup copy ending in `.bak` next to every config file it edited.
+</Note>
+
+---
+
+## Step 5: Verify Everything Works
+
+<Steps>
+  <Step title="Check your terminal">
+    Inside any project folder, run:
+    ```bash
+    project-m status
+    ```
+    You should see a clean status box showing your project folder, database path (`.project-m/state.db`), and counts for decisions, tasks, and turns.
+  </Step>
+  <Step title="Check inside your AI app">
+    Open your AI app's tools / MCP panel and look for **`project-m`** (or **`project_m`**) with **10 tools** including `get_project_board`, `update_task`, and `record_decision`.
+  </Step>
+  <Step title="Send a quick test prompt">
+    Ask your AI assistant:
+    ```text
+    Call get_project_board and tell me what you see.
+    ```
+    If it responds with the **Project-M: Living Project Board** card (even if it says no goal or tasks are set yet), you are 100% connected!
+  </Step>
+</Steps>
+
+## What to Commit to Git (Important!)
+
+When you use Project-M inside a Git repository, add these lines to your `.gitignore`:
+
+```gitignore
+# Ignore local Project-M database files (machine-local)
+.project-m/*
+# Keep the human-readable decision log in Git for team reviews
+!.project-m/DECISIONS.md
+*.db
+*.db-wal
+*.db-shm
+```
+
+- **Commit:** `.project-m/DECISIONS.md` (clean, human-readable Markdown log of your team's architectural decisions).
+- **Ignore:** `.project-m/state.db` and SQLite `-wal`/`-shm` temporary files.
+
+## Uninstalling or Reverting Config Changes
+
+- **Restore your original AI app config:** Replace the config file with the `.bak` backup created by `project-m setup`.
+- **Remove the global tool:** `uv tool uninstall mcp-project-m` or `pip uninstall mcp-project-m`.
+- **Delete a project's local memory:** Delete the `.project-m/` folder in that repository (note: this permanently removes that repo's local database and decision log).
+
+## Next Step
+
+Ready to actually use it? Head to [Your First 5 Minutes](/usage-guide).

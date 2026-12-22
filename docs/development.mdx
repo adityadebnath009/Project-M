@@ -1,0 +1,153 @@
+---
+title: "Development & Contributing"
+description: "Repository layout, dev setup, running 210 pytest tests, isolated server testing patterns, packaging, and known doc/metadata drift."
+icon: "code"
+---
+
+This guide covers setting up a local development environment, running the test suite, writing isolated MCP server tests, packaging, and tracking known mismatches between source code and existing metadata/docs.
+
+## Repository Layout
+
+```text
+Project-M(MCP)/
+├── .github/workflows/
+│   ├── ci.yml                  # Runs `uv run pytest` on push/PR to main (Python 3.12)
+│   └── publish.yml             # Trusted Publishing to PyPI on `v*` tags / manual dispatch
+├── .gitignore                  # Ignores `.project-m/*` except `!.project-m/DECISIONS.md`
+├── .python-version             # Pins `3.14` for local uv tooling
+├── pyproject.toml              # Package metadata (mcp-project-m v0.2.0), deps, scripts
+├── uv.lock                     # Locked dependency graph
+├── Dockerfile                  # python:3.12-slim container running `project-m run`
+├── glama.json                  # Glama MCP directory metadata (`mcp-project-m`)
+├── mcp.project-m.json          # HOL Guard MCP contribution manifest
+├── SKILL.md / skills.md        # Agent skill instruction files
+├── README.md                   # Public landing page
+├── docs/                       # This multi-page developer documentation
+├── src/project_m/
+│   ├── __init__.py             # Exports `main`
+│   ├── server.py               # MCPServer("project_m") + 10 tool definitions
+│   ├── blackboard.py           # Token counter, Tier 1 compiler, summary, MD exporters
+│   ├── cli.py                  # Click CLI + Rich rendering + stderr stdio isolation
+│   ├── shell.py                # Readline interactive REPL shell
+│   ├── setup.py                # Client MCP config + skill auto-installer
+│   ├── storage/
+│   │   ├── db.py               # SQLite WAL helpers, CAS engine, FTS5 search, migrations
+│   │   └── schema.sql          # Tables, indexes, FTS5 virtual table, triggers
+│   └── adapters/
+│       ├── antigravity.py      # Google Antigravity JSONL harvester
+│       ├── claude_code.py      # Claude Code CLI JSONL harvester
+│       └── codex.py            # OpenAI Codex read-only SQLite + rollout harvester
+└── tests/                      # 210 pytest tests across 10 test modules
+    ├── test_adapters.py
+    ├── test_all_mcp_tools_deep.py
+    ├── test_blackboard.py
+    ├── test_claude_code.py
+    ├── test_cli.py
+    ├── test_fts5_search.py
+    ├── test_multi_agent_e2e.py
+    ├── test_portfolio_simulation_50_cases.py
+    ├── test_server.py
+    └── test_storage.py
+```
+
+## Development Environment
+
+### Prerequisites
+- Python `>=3.12` (project classifiers include `3.12`, `3.13`, `3.14`)
+- [`uv`](https://github.com/astral-sh/uv)
+
+### Setup
+```bash
+git clone https://github.com/adityadebnath009/Project-M.git
+cd Project-M
+uv sync
+```
+
+Dev dependencies declared in `pyproject.toml`:
+- `pytest>=8.0.0`
+- `pytest-asyncio>=0.23.0`
+
+## Running Tests
+
+```bash
+# Run full suite (210 tests)
+uv run pytest -v
+
+# Collect tests without running
+uv run --no-sync pytest --collect-only -q
+
+# Run a single module
+uv run pytest tests/test_server.py -v
+```
+
+### Writing Isolated Tests for the MCP Server
+
+Never write to the repository's `.project-m/state.db` in tests. Use `create_server()` with pytest's `tmp_path` fixture:
+
+```python
+from pathlib import Path
+from project_m.server import create_server
+
+def test_my_tool(tmp_path: Path):
+    db_path = tmp_path / "state.db"
+    server = create_server(db_path=db_path, project_cwd=tmp_path)
+    # Invoke registered tools through `server` against isolated SQLite WAL storage
+```
+
+Key isolation tips:
+- Pass `db_path` explicitly to `storage.db.*` and `blackboard.*` helpers.
+- Pass `project_cwd` (and/or `session_path`, `rollout_path`, `transcript_path`) to harvesters so tests never scan `~/.gemini`, `~/.claude`, or `~/.codex`.
+- Remember `init_db()` caches initialized files by `(resolved_path, st_ino)` in `_INITIALIZED_DBS`; unique `tmp_path` directories avoid cross-test cache hits.
+
+## Packaging, CI & Release
+
+Built with `uv_build` (`>=0.13.7,<0.14.0`):
+
+```toml
+[project.scripts]
+project-m = "project_m.cli:main"
+mcp-project-m = "project_m.cli:main"
+```
+
+```bash
+uv build
+```
+
+Both `project-m` and `mcp-project-m` invoke `project_m.cli:main`.
+
+### GitHub Actions Workflows
+
+- **CI (`.github/workflows/ci.yml`):** Triggers on `push` and `pull_request` to `main`. Runs `uv python install 3.12`, `uv sync`, and `uv run pytest` on `ubuntu-latest`.
+- **PyPI Publish (`.github/workflows/publish.yml`):** Triggers on `push` of `v*` tags or manual `workflow_dispatch`. Builds with `uv build` and publishes using PyPI Trusted Publishing (`pypa/gh-action-pypi-publish@release/v1`, `id-token: write`).
+
+### Directory & Git Metadata
+
+- **`.gitignore`:** Tracks `.project-m/DECISIONS.md` (`!.project-m/DECISIONS.md`) while ignoring `.project-m/*`, `*.db`, `*.db-wal`, and `*.db-shm`.
+- **`glama.json`:** Registers package name `"mcp-project-m"` with maintainer `"adityadebnath009"`.
+- **`.python-version`:** Set to `3.14`.
+
+## Extending Project-M
+
+- **Adding a new MCP tool:** Register a typed, docstring-documented function with `@app.tool()` inside `create_server()` in `src/project_m/server.py`. Avoid printing anything to `stdout`. Add tests in `tests/test_server.py` and `tests/test_all_mcp_tools_deep.py`.
+- **Adding a schema column or table:** Update `src/project_m/storage/schema.sql` **and** add an idempotent `PRAGMA table_info(...)` / `ALTER TABLE` migration in `init_db()` (`src/project_m/storage/db.py`) so existing `.project-m/state.db` files upgrade cleanly.
+- **Adding a client harvester:** Follow the checklist in [Client Adapters → Adding a New Client Adapter](/adapters#adding-a-new-client-adapter).
+
+## Known Doc & Metadata Drift
+
+During documentation review against `src/project_m/`, the following minor mismatches were found in existing repository files. The `docs/` suite documents the **actual code behavior**.
+
+| File | Existing Text / Value | Actual Code Behavior |
+| :--- | :--- | :--- |
+| `src/project_m/cli.py` (line 162) | Startup banner prints `Tools: 7 Registered (Tier 1–4 Context)` | `src/project_m/server.py` registers **10 tools**. |
+| `src/project_m/cli.py` & `src/project_m/shell.py` | Displays `summary['total_decisions']` as `"Accepted"` | `get_project_summary()` counts `get_decisions(limit=100)` across **all statuses** (capped at 100). |
+| `SKILL.md` / `skills.md` / `setup.py` `DEFAULT_SKILL_TEXT` | Uses `record_decision(id=...)` | Actual parameter name is `decision_id`. |
+| `SKILL.md` / `skills.md` / `setup.py` `DEFAULT_SKILL_TEXT` | Uses `publish_context(key, value, updated_by)` with keys `current_goal`, `active_stack`, `milestone` | `publish_context` accepts only `(key, value)`; compiler reads `goal`, `current_milestone`, `constraints`, `target_tokens`. |
+| `mcp.project-m.json` | Lists `"version": "0.1.2"`, tool `"search_context"`, launch `"command": "project-m"` | `pyproject.toml` is `0.2.0`; tool is named `"search_historical_context"`; stdio server entrypoint is `project-m run` (bare `project-m` launches the REPL). |
+| `README.md` (line 107–119) | Architecture diagram shows Antigravity & Codex harvesters only | `sync_and_compile()` also runs `harvest_claude_code()`. |
+| `README.md` (line 341) | Example pytest output shows `102 passed` | Badge says `210 passed`; current repo collects **210 tests**. |
+| `README.md` (line 124) | Diagram says `MCP Tools & Resources` | `server.py` registers **tools only** (no MCP resources or prompts). |
+| `src/project_m/server.py` (line 33) | `get_project_board` docstring says `(< 500 tokens)` and omits `target_tokens` cap note for `current_milestone` | Default `target_tokens` is `450`. |
+| `src/project_m/server.py` (line 216–239) | `get_recent_context` docstring lists `source` as `'antigravity', 'codex', or None` | Also accepts `'claude_code'` (and `'all'` in `db.py`). |
+| `src/project_m/server.py` (line 157–163) | `update_task` docstring omits `expected_version` and `updated_by` under `Args:` | Both parameters exist on the tool signature and are passed to `mutate_task_cas()`. |
+| `src/project_m/blackboard.py` (line 319) | `sync_and_compile` docstring mentions `(Antigravity & Codex)` | Also invokes `harvest_claude_code()`. |
+| `src/project_m/setup.py` (`configure_json_client` / `configure_codex`) | Always writes `uv --directory <cwd> run project-m run` | Only works when `project-m setup` is invoked inside a cloned `Project-M` repo; global `pip`/`uv tool` installs should use manual `project-m run` config. |

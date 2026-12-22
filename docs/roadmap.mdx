@@ -1,0 +1,55 @@
+---
+title: "Roadmap & Future Aspects"
+description: "Where Project-M is headed — planned polish, new AI client integrations, workflow upgrades, and long-term ideas."
+icon: "compass"
+---
+
+<Note>
+  **Forward-looking page:** Everything below describes **potential and planned future directions**, not features already shipped in `v0.2.0`. Priorities may change based on community feedback.
+</Note>
+
+Project-M's core philosophy stays the same as it grows: **local-first, fast, deterministic, zero required cloud accounts, and zero paid APIs.**
+
+---
+
+## Near-Term: Polish & Developer Experience
+
+Small, high-impact improvements based directly on the current `v0.2.0` codebase:
+
+- **Smarter `project-m setup` for global installs:** Auto-detect whether Project-M is running from a cloned source repo or a global `pip` / `uv tool` install, so `project-m setup` writes the right launch command (`project-m run` vs `uv --directory ...`) from any folder.
+- **Metadata & CLI accuracy cleanup:** Resolve the drift listed in [Development → Known Doc & Metadata Drift](/development#known-doc--metadata-drift) (updating the `cli.py` startup banner from `7` to `10` tools, aligning `SKILL.md` / `mcp.project-m.json` names, and using exact SQL `COUNT(*)` in `get_project_summary()` instead of capped `100` / `1,000` slices).
+- **Consistent health & drift checks:** Surface the `stale_turns >= 6` state-drift warning inside `get_project_summary()` as well as on the Tier 1 briefing card, and distinguish accepted ADRs from total ADRs.
+- **Project-scoped Antigravity harvesting:** Match Antigravity transcripts to the active repository directory (just like Claude Code and Codex) instead of always picking the globally most recently modified transcript.
+- **Dedicated pin/unpin MCP tool:** Let AI agents toggle `pinned` status on an existing ADR without re-sending its full title and rationale.
+
+---
+
+## Medium-Term: More Clients & Smarter Context
+
+Expanding how Project-M connects to the wider multi-agent ecosystem:
+
+- **More AI client adapters:** Add read-only harvesters for editors and CLI tools such as **Cursor**, **Windsurf**, **Cline**, **Aider**, and **Gemini CLI**, following the existing adapter pattern in [Client Adapters](/adapters).
+- **MCP Resources & Prompts:** Complement the 10 MCP tools with read-only **MCP Resources** (for example, exposing the Tier 1 board and `DECISIONS.md`) and reusable **MCP Prompts** for session start, task handoff, and PR review checklists.
+- **Richer history search & full-payload archival:** Add filters by date range, session ID, and project path; make the 2,000-character harvester cap configurable (with an opt-in lossless mode for Antigravity and Claude Code); and explore optional **local-only hybrid search** (FTS5 + optional on-device embeddings) while keeping zero-cost FTS5 as the default.
+- **Stale baton lease handling:** Detect abandoned `in_progress` tasks (no events after a configurable window) and support explicit release/timeout workflows for busy multi-agent sessions.
+- **Task dependency graph:** Support lightweight `blocked_by` relationships so agents automatically see which pending tasks are actually ready to claim.
+- **Background/watch sync mode:** Optional file watcher to ingest turns continuously instead of only when `get_project_board()` is called.
+
+---
+
+## Long-Term: Teams, Multi-Machine & Observability
+
+Big-picture ideas for taking Project-M beyond a single developer's laptop without losing its local-first roots:
+
+- **Multi-repository / monorepo federation:** Share organization-wide or architecture-level ADRs across related repos while keeping each repository's tasks and conversation history cleanly separated.
+- **Optional encrypted cross-device sync:** Opt-in, end-to-end encrypted or self-hosted sync for developers switching between a laptop, desktop, and remote dev container — with local SQLite WAL always remaining the source of truth.
+- **Stronger team Git workflows:** Build on deterministic `.project-m/DECISIONS.md` exports with optional pre-commit hooks, ADR-diff summaries for pull requests, and merge-conflict-friendly ADR numbering.
+- **Visual local dashboard / TUI:** An optional local-only timeline view (terminal or browser) to inspect task baton handoffs, ADR evolution, token-budget efficiency, and cross-agent activity at a glance.
+- **Verifiable completion proofs:** Link `completed` task notes directly to structured evidence such as Git commit hashes, test-suite exit codes, or CI run URLs.
+- **HTTP / remote MCP transport option:** Alongside the default zero-port `stdio` transport, explore an opt-in authenticated Streamable HTTP mode for remote devboxes and containerized agent sandboxes.
+
+---
+
+## Want to Shape the Roadmap?
+
+Have a client adapter you want supported, a workflow pain point, or a feature idea? Open a discussion or issue on [GitHub Issues](https://github.com/adityadebnath009/Project-M/issues) — contributions and small PRs are welcome!

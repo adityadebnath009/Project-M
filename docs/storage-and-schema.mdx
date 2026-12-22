@@ -1,0 +1,208 @@
+---
+title: "Storage & Schema"
+description: "SQLite WAL storage layer, DB path resolution, PRAGMAs, idempotent migrations, ER schema, FTS5 BM25 search, and CAS state machine."
+icon: "database"
+---
+
+Project-M persists all state in a single local SQLite database configured for concurrent multi-process access via Write-Ahead Logging (WAL).
+
+- **Implementation:** `src/project_m/storage/db.py`
+- **Schema DDL:** `src/project_m/storage/schema.sql`
+
+## Database Path Resolution (`resolve_db_path`)
+
+Priority order:
+1. If `custom_path` is passed, expands `~`, resolves absolute path, creates parent directories, and uses it directly.
+2. Otherwise, creates and uses `<cwd>/.project-m/state.db`.
+3. If creating `<cwd>/.project-m` fails with `OSError` (e.g., read-only directory), falls back to `~/.project-m/global.db`.
+
+## Connection PRAGMAs & Initialization
+
+`get_connection(db_path)` opens SQLite with `timeout=10.0`, `sqlite3.Row` row factory, and:
+
+```sql
+PRAGMA busy_timeout = 10000;
+PRAGMA synchronous = NORMAL;
+```
+
+`init_db(db_path)` runs idempotently and caches initialized files in `_INITIALIZED_DBS: dict[Path, int]` keyed by **resolved path → inode (`st_ino`)**, so repeated calls skip DDL checks unless the file was replaced or deleted. On first init per inode, it:
+
+1. Enables `PRAGMA journal_mode = WAL;`.
+2. Executes `src/project_m/storage/schema.sql`.
+3. Runs additive legacy migrations if columns are missing:
+   - `decisions.pinned INTEGER NOT NULL DEFAULT 0`
+   - `idx_decisions_status_pinned ON decisions(status, pinned DESC, created_at DESC)`
+   - `tasks.version INTEGER NOT NULL DEFAULT 1`
+   - `tasks.updated_by TEXT DEFAULT NULL`
+
+## Relational Schema
+
+### Entity-Relationship Overview
+
+```mermaid
+erDiagram
+    project_board {
+        TEXT key PK
+        TEXT value
+        TIMESTAMP updated_at
+    }
+    decisions {
+        TEXT id PK
+        TEXT title
+        TEXT rationale
+        TEXT status
+        TEXT decided_by
+        INTEGER pinned
+        TIMESTAMP created_at
+    }
+    tasks {
+        TEXT id PK
+        TEXT title
+        TEXT status
+        TEXT assigned_to
+        TEXT notes
+        INTEGER version
+        TEXT updated_by
+        TIMESTAMP updated_at
+    }
+    task_events {
+        INTEGER id PK
+        TEXT task_id FK
+        INTEGER version
+        TEXT event_type
+        TEXT status
+        TEXT assigned_to
+        TEXT actor
+        TEXT notes
+        TIMESTAMP created_at
+    }
+    conversation_turns {
+        TEXT id PK
+        TEXT source
+        TEXT session_id
+        TEXT project_path
+        TEXT role
+        TEXT content
+        TEXT timestamp
+        TIMESTAMP created_at
+    }
+    tasks ||--o{ task_events : "audit trail"
+```
+
+### Tables
+
+| Table | Purpose | Key Constraints / Defaults |
+| :--- | :--- | :--- |
+| `project_board` | Key-value store for repo metadata (`goal`, `current_milestone`, `constraints`, `target_tokens`) | `key TEXT PRIMARY KEY`, `updated_at DEFAULT CURRENT_TIMESTAMP` |
+| `decisions` | Tier 2 ADR ledger | `id TEXT PRIMARY KEY`, `status DEFAULT 'accepted'`, `pinned INTEGER NOT NULL DEFAULT 0` |
+| `tasks` | Tier 3 current task baton state | `id TEXT PRIMARY KEY`, `status DEFAULT 'pending'`, `version INTEGER NOT NULL DEFAULT 1`, `updated_by DEFAULT NULL` |
+| `task_events` | Append-only task mutation history | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `FOREIGN KEY(task_id) REFERENCES tasks(id)` |
+| `conversation_turns` | Tier 4 harvested turns (deduplicated by `id`) | `id TEXT PRIMARY KEY` (used with `INSERT OR IGNORE`) |
+
+### Indexes
+
+- `idx_turns_source` on `conversation_turns(source)`
+- `idx_turns_created` on `conversation_turns(created_at)`
+- `idx_tasks_status` on `tasks(status)`
+- `idx_task_events_task_id` on `task_events(task_id, version)`
+- `idx_decisions_status_pinned` on `decisions(status, pinned DESC, created_at DESC)` *(created by `init_db`)*
+
+## Full-Text Search (FTS5) & Sync Triggers
+
+```sql
+CREATE VIRTUAL TABLE IF NOT EXISTS conversation_turns_fts USING fts5(
+    id UNINDEXED,
+    source,
+    session_id UNINDEXED,
+    role,
+    content,
+    timestamp UNINDEXED,
+    tokenize = 'porter unicode61'
+);
+```
+
+Triggers keep the FTS5 index synchronized automatically:
+- `trg_turns_after_insert`: `AFTER INSERT ON conversation_turns` → inserts into `conversation_turns_fts`.
+- `trg_turns_after_delete`: `AFTER DELETE ON conversation_turns` → deletes matching `id` from `conversation_turns_fts`.
+
+<Note>
+  There is no `AFTER UPDATE` trigger, because `conversation_turns` rows are immutable and inserted with `INSERT OR IGNORE`.
+</Note>
+
+### Query Sanitization (`search_transcripts`)
+
+User queries are sanitized before passing to `MATCH ?`:
+
+```python
+tokens = re.sub(r"[^\w\s]", " ", query).split()
+if not tokens:
+    return []
+safe_query = " ".join(f'"{tok}"' for tok in tokens)
+```
+
+This strips punctuation and double-quotes every token so reserved FTS5 operators (`AND`, `OR`, `NOT`, `NEAR`) and unmatched quotes cannot cause SQLite syntax errors. Results are ordered by BM25 relevance (`ORDER BY rank`) with optional exact filters on `role` and `source`.
+
+## Task Mutation & CAS State Machine (`mutate_task_cas`)
+
+`mutate_task_cas()` returns a dictionary:
+```python
+{
+    "ok": bool,
+    "conflict": bool,
+    "event_type": str | None,  # "created" | "claimed" | "updated" | "handed_off" | "completed"
+    "reason": str,
+    "task": dict | None,
+}
+```
+
+### Event Classification Rules
+
+- **New task (`INSERT`, `version = 1`)**:
+  - Rejects if `expected_version is not None and expected_version != 0`.
+  - `event_type` is `"claimed"` if `status == "in_progress" and assigned_to`, else `"created"`.
+- **Existing task (`UPDATE ... WHERE id = ? AND version = ?`, `version = version + 1`)**:
+  - Rejects if `expected_version is not None and curr_ver != expected_version`.
+  - Rejects silent takeover if `expected_version is None`, `current.status == "in_progress"`, `curr_owner` is set, and `assigned_to` is provided with a different value.
+  - Preserves omitted (`None`) fields (`title`, `assigned_to`, `notes`) inside the `BEGIN IMMEDIATE` lock.
+  - `event_type` priority:
+    1. `"completed"` if `status == "completed"`
+    2. `"handed_off"` if `curr_owner and new_owner and new_owner != curr_owner`
+    3. `"claimed"` if `status == "in_progress" and not curr_owner and new_owner`
+    4. `"updated"` otherwise
+
+### Retry Behavior
+
+On `sqlite3.OperationalError` containing `"locked"` or `"busy"`:
+- Retries up to 3 total attempts (`attempt` in `range(3)`), sleeping `0.02 * (attempt + 1)` seconds between retries.
+- On final failure returns `{"ok": False, "conflict": True, "event_type": None, "reason": "Database busy; please retry.", "task": None}`.
+
+## Decision Upsert Pinning Semantics (`add_decision`)
+
+`add_decision()` handles `pinned` carefully on `ON CONFLICT(id) DO UPDATE`:
+
+| `pinned` Arg | New Insert | Existing Row Update |
+| :--- | :--- | :--- |
+| `True` | Inserts `pinned = 1` | Updates `pinned = 1` |
+| `False` | Inserts `pinned = 0` | Explicitly updates `pinned = 0` (unpins) |
+| `None` | Inserts `pinned = 0` | **Preserves existing `pinned` value** |
+
+Note that `ON CONFLICT(id) DO UPDATE` preserves the original `created_at` timestamp.
+
+## Staleness Metric (`get_staleness_metrics`)
+
+Computes the maximum timestamp across:
+- `project_board.updated_at`
+- `decisions.created_at`
+- `tasks.updated_at`
+
+Then counts rows in `conversation_turns` where `created_at > last_ts` (or all rows if no board/decision/task timestamps exist yet). `compile_briefing_card()` emits a state-drift warning when this count is `>= 6`.
+
+## Key `db.py` Helpers (for Contributors)
+
+| Function | Description |
+| :--- | :--- |
+| `set_board_value(key, value, db_path)` / `get_board(db_path)` | Board KV upsert and full dict read. |
+| `add_decision(...)` / `pin_decision(id, pinned, db_path)` / `count_decisions(status, db_path)` / `get_decisions(...)` | ADR CRUD and ordering (`newest_first`, `pinned_first`). |
+| `add_task(...)` / `update_task_status(...)` | Non-CAS helpers used by REPL/CLI; still run inside `BEGIN IMMEDIATE` and log `task_events`. |
+| `mutate_task_cas(...)` / `get_task_history(...)` / `get_tasks(status, db_path)` | CAS task mutation and audit trail used by MCP tools. |
+| `insert_turn(...)` / `get_recent_turns(...)` / `get_turn(...)` / `search_transcripts(...)` | Tier 4 turn ingestion (deduplicated), retrieval, and FTS5 BM25 search. |
