@@ -17,6 +17,7 @@ Deterministic 4-tier context compilation. Sub-2ms latency. Zero cloud dependenci
 [![Storage](https://img.shields.io/badge/storage-SQLite%20WAL%20(Local)-3B82F6?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 [![Latency](https://img.shields.io/badge/compile-<2ms%20briefing-8B5CF6?style=for-the-badge)](https://github.com/adityadebnath009/Project-M)
 [![License](https://img.shields.io/badge/license-MIT-gray?style=for-the-badge)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-Mintlify-D97706?style=for-the-badge&logo=mintlify&logoColor=white)](https://aditya-fefc86ee.mintlify.site/)
 
 [![Reviewed by HOL Guard](https://img.shields.io/badge/HOL_Guard%20|%20project_m-2E5AAC?logo=shield&logoColor=white)](https://hol.org/guard/extensions/mcp.project-m)
 [![mcp-project-m MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/adityadebnath009/Project-M/badges/score.svg)](https://glama.ai/mcp/servers/adityadebnath009/Project-M)
@@ -28,6 +29,7 @@ Deterministic 4-tier context compilation. Sub-2ms latency. Zero cloud dependenci
 
 <br/>
 
+[Docs](https://aditya-fefc86ee.mintlify.site/) •
 [Quick Start](#-quick-start) •
 [Overview](#-overview) •
 [Architecture](#-architecture) •
@@ -63,7 +65,7 @@ project-m board                  # Print your <450-token Living State Card
 # → ◆ PROJECT-M v0.2.0 • Living State Card ● TIER 1 ACTIVE [49/450 tokens]
 ```
 
-Once connected, your AI agents automatically read `get_project_board()`, pin key rules with `record_decision(..., pinned=True)`, prevent task overwrites with `update_task()` (CAS version lock), and auto-export `.project-m/DECISIONS.md` for Git PR reviews. See [Full Setup](#-full-setup) for source builds and manual JSON configs.
+Once connected, your AI agents automatically read `get_project_board()`, pin key rules with `record_decision(..., pinned=True)`, prevent task overwrites with `update_task()` (CAS version lock), and auto-export `.project-m/DECISIONS.md` for Git PR reviews. See [Full Setup](#-full-setup) for source builds and manual JSON configs, or browse the [full documentation](https://aditya-fefc86ee.mintlify.site/) for step-by-step beginner guides, all 10 MCP tools, architecture internals, troubleshooting, and the roadmap.
 
 ### 🎬 See It In Action
 > **`@claude`** claims a task (`v1`), **`@codex`** gets blocked by the atomic **CAS Baton Guard** (`CONFLICT`) instead of overwriting it, and **`@claude`** safely hands off to **`@antigravity`** (`v2`) — rendered into a `< 450`-token Living State Card.
